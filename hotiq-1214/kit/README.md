@@ -10,12 +10,16 @@ and the other variables at the top of each script for your own layout.
 | `serve/rec.env` | the production switch set (32 keys) |
 | `serve/run_1214.sh` | start script: `PROFILE=<yaml> bash run_1214.sh <name>` |
 | `serve/serve-1214-hotiq-s2-ista.yaml` | the S2 (Unbound) profile, with the publisher's current Engram file |
+| `serve/serve-1214-hotiq-s1.yaml` | S1: stock weights, real routing tally |
+| `serve/serve-1214-hotiq-s0.yaml` | S0: stock weights, placeholder tally |
 | `build/build_kitlibs.sh` | builds the ten kit libraries from the AmPLIfy kit's `lib/` |
 | `build/build_records_1214.py` | stock hot_iq: MXFP4 expert records from the base checkpoint |
 | `build/rebuild_records_unbound.py` | Unbound: rebuild the edited expert records (w2 of 64 experts in layers 10–38) |
 | `build/patch_unbound_s2.py` | Unbound: dense patch of the GGUF shards (attention wo_b, shared-expert w2, router biases) |
 | `build/verify_shard_copy.py` | verify the patched shard copy against the source |
 | `tally/collect_tally.py`, `tally_campaign.py`, `tally_build.py` | the routing tally: collect stats, campaign, build the planner tally |
+| `tally/tally-real-20261225.npz` | S1's real routing tally (stock) |
+| `tally/tally-placeholder.npz` | S0's placeholder tally |
 | `harness/fidelity_run.py`, `fidelity_compare.py`, `paired_probes.py`, `prompts.json` | the fidelity and compliance harness |
 | `requirements-venv.txt` | the venv pins (from Volta sPLIt) |
 
