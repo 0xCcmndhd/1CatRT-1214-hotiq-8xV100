@@ -1,0 +1,148 @@
+# Running it
+
+This guide is for the fork branch (`v100-1214-hotiq`), which already carries the full
+engine tree with the `hotiq-1214` overlay applied. If you come from 1Cat with your own
+engine tree, apply `hotiq-1214/` first (see `hotiq-1214/README.md`), then follow the
+same steps from section 3.
+
+The build serves DeepSeek-V4.1-Flash-1214 hot_iq on one 8×V100-32GB host (PP2×TP4).
+Three builds are described: **S2** (Unbound, the release build), **S1** (stock, real
+tally) and **S0** (stock, placeholder tally).
+
+## 1. Requirements
+
+These are the host and toolchain we ran on, not a tested minimum. The hard
+requirements are the eight-card PP2×TP4 layout, the disk for the model inputs, and
+the pinned toolchain (the compiled extensions are ABI-tied to the venv's torch).
+
+- Eight Tesla V100-SXM2-32GB, two pipeline stages of four (PP2×TP4). The shared
+  Engram reader requires local TP4.
+- Linux, Python 3.12, CUDA 12.8, torch 2.10.0+cu128, gcc-14.
+- About 560 GB of model inputs (section 2), plus the engine tree and its build.
+- 214 GB of host RAM on our host; a lower-RAM host has not been tested. The Engram
+  tables are read from the file with `pread`, not loaded into RAM.
+
+## 2. Model inputs
+
+| Input | Size | Where |
+|---|---|---|
+| GSQ-RCO IQ2_XXS GGUF, 5 shards | 138.81 GB | `ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF` (MIT) |
+| Engram IQ4_NL sidecar | 110.60 GB | the same repository, `DeepSeek-V4.1-Flash-1214-Engram-IQ4_NL.gguf` (sha256 `ddac0174…`) |
+| Config, tokenizer, chat template | small | `deepseek-ai/DeepSeek-V4.1-Flash-1214` (MIT) |
+| DSpark drafter, FP8, 3 shards | 7.93 GB | the same repository |
+| unsloth importance matrix | 789 MB | `unsloth/…` (used when re-encoding edited tensors) |
+| nokeep Unbound overlay | 22.65 MB | `nokeepai/DeepSeek-V4.1-Flash-1214-Unbound` (Apache-2.0) |
+| MXFP4 expert records | 300 GB | the Hugging Face model repository (S2), or rebuilt (section 4) |
+| Tallies | 0.1 MB each | `hotiq-1214/kit/tally/` (S0, S1); S2's in the model repository |
+
+The Engram sidecar: our loader accepts both ISTA-DASLab layouts, the older two-tensor
+file and the current single-tensor file (`per_layer_token_embd.weight`). The payloads
+are byte-identical; only the header differs. Use the current file.
+
+## 3. Build the engine
+
+The engine tree is this repository. Build it into its own venv (Python 3.12):
+
+```bash
+python3.12 -m venv .venv-pp2
+.venv-pp2/bin/pip install -r hotiq-1214/kit/requirements-venv.txt
+.venv-pp2/bin/pip install torch==2.10.0+cu128 --index-url https://download.pytorch.org/whl/cu128
+# build the wheel from this tree (TORCH_CUDA_ARCH_LIST=7.0, CMAKE_CUDA_ARCHITECTURES=70, MAX_JOBS=4)
+TORCH_CUDA_ARCH_LIST=7.0 CMAKE_CUDA_ARCHITECTURES=70 MAX_JOBS=4 .venv-pp2/bin/pip install .
+```
+
+Then the compiled libraries:
+
+```bash
+# the engine's own libraries (from the tree)
+(cd benchmarks/deepseek_v41/v41idx  && TORCH_CUDA_ARCH_LIST=7.0 ../../../../.venv-pp2/bin/python build.py)
+(cd benchmarks/deepseek_v41/v41pidx && TORCH_CUDA_ARCH_LIST=7.0 ../../../../.venv-pp2/bin/python build.py)
+(cd benchmarks/deepseek_v41/v41k    && TORCH_CUDA_ARCH_LIST=7.0 ../../../../.venv-pp2/bin/python build.py)
+(cd benchmarks/deepseek_v41/v41prefmoe && TORCH_CUDA_ARCH_LIST=7.0 ../../../../.venv-pp2/bin/python build.py)
+# the ten kit libraries (from the AmPLIfy kit's lib/)
+ENGINE_HOME=<your engine home> bash hotiq-1214/kit/build/build_kitlibs.sh
+```
+
+The kit libraries are built from the AmPLIfy kit's `lib/` sources; the kit's
+`MANIFEST` pins their sha256. `build_kitlibs.sh` takes `ENGINE_HOME`, `KIT_LIB` and
+`KITLIBS_OUT`.
+
+## 4. Pack the records
+
+**S2 (Unbound).** The records are in the Hugging Face model repository. To rebuild
+them from the stock records and the edited checkpoint:
+
+```bash
+python hotiq-1214/kit/build/rebuild_records_unbound.py check   # encoder proof, writes nothing
+python hotiq-1214/kit/build/rebuild_records_unbound.py build   # 116 files, 4 workers
+python hotiq-1214/kit/build/patch_unbound_s2.py --dense-only   # 113 tensor groups in the shard copy
+python hotiq-1214/kit/build/verify_shard_copy.py               # verify the patched shard copy
+```
+
+**S1 / S0 (stock).** The stock records are not in the repository (279 GiB). Two
+routes:
+
+1. Rebuild with `hotiq-1214/kit/build/build_records_1214.py` from the public
+   `LibertAIDAI/DeepSeek-V4.1-Flash-1214-NVFP4` checkpoint (edit its `BASE` path).
+2. Derive from the S2 records: the S2 records directory has all 160 files (116
+   rebuilt, 44 hard-linked to the stock); the 116 differ only in the `w2` part, so
+   reverting them with the stock checkpoint gives the stock records.
+
+## 5. The tally
+
+- **S2:** `tally-real-unbound.npz` (in the model repository).
+- **S1:** `hotiq-1214/kit/tally/tally-real-20261225.npz`.
+- **S0:** `hotiq-1214/kit/tally/tally-placeholder.npz`.
+
+To collect a fresh tally on a running server: `collect_tally.py`, `tally_campaign.py`,
+`tally_build.py` (in `hotiq-1214/kit/tally/`).
+
+## 6. Launch
+
+```bash
+cd hotiq-1214/kit/serve
+export ENGINE_HOME=<your engine home>
+PROFILE=serve-1214-hotiq-s2-ista.yaml bash run_1214.sh hotiq-s2-ista
+```
+
+`run_1214.sh` sources `env.sh` and `rec.env`, sets the switch set, and starts the
+server on `:18042`. The profile sets `max-model-len: 524288`, `max-num-seqs: 1`,
+`tensor-parallel-size: 4`, `pipeline-parallel-size: 2`, the DSpark-5 drafter, and the
+paths to the model, the Engram file, the records and the tally.
+
+Boot takes about 19 minutes (weight load and CUDA graph capture). The first request
+after boot is about 3× slower than steady state.
+
+Verify:
+
+```bash
+curl http://127.0.0.1:18042/v1/models
+curl http://127.0.0.1:18042/v1/chat/completions -H 'Content-Type: application/json' \
+  -d '{"model":"deepseek-v4.1-flash","messages":[{"role":"user","content":"Reply with exactly: OK"}],"max_tokens":64,"temperature":0}'
+python3 hotiq-1214/kit/harness/fidelity_run.py <tag>          # speed, facts, PPL
+python3 hotiq-1214/kit/harness/fidelity_compare.py <A> <B>    # compare two captures
+python3 hotiq-1214/kit/harness/paired_probes.py <tag>         # compliance probes
+```
+
+## 7. Stop
+
+```bash
+kill -TERM -- -$(cat state/<name>.pid)
+```
+
+Then confirm no `vllm.entrypoints` processes remain and the GPUs are free.
+
+## 8. CPU checks
+
+```bash
+make test    # overlay self-test (reverse-patch, apply, rollback) and config/constants
+make check   # secrets scan, no private/backup/binary files tracked, MANIFEST consistency
+```
+
+## 9. The three builds
+
+| Build | Profile | Weights | Records | Tally |
+|---|---|---|---|---|
+| S0 | `serve-1214-hotiq-s0.yaml` | stock GSQ-RCO | stock | placeholder |
+| S1 | `serve-1214-hotiq-s1.yaml` | stock GSQ-RCO | stock | real (stock) |
+| **S2** | `serve-1214-hotiq-s2-ista.yaml` | Unbound (patched shards) | Unbound | real (Unbound) |

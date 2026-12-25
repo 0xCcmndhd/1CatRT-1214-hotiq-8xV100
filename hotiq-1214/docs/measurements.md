@@ -1,0 +1,94 @@
+# Measurements
+
+Every figure in the README and the docs, with the capture file and the command that
+produced it. All numbers are ours, measured on the eight-card host (8× V100-SXM2-32GB,
+PP2×TP4), one request at a time, thinking off, greedy, TTFT excluded, quiet disk
+unless a row says otherwise.
+
+## Captures
+
+The harness is `hotiq-1214/kit/harness/`:
+
+- `fidelity_run.py <tag>` writes `out-<tag>.json` (30 greedy generations: 10 prose,
+  10 code, 10 facts) and `ppl-<tag>.json` (teacher-forced PPL on 16 fixed texts:
+  8 code, 4 technical prose, 4 legal prose).
+- `fidelity_compare.py <A> <B>` compares two captures.
+- `paired_probes.py <tag>` writes `probes-<tag>.json` (15 matched pairs).
+
+| Tag | Build | Notes |
+|---|---|---|
+| `stock-hotiq-placeholder` | S0 | stock weights, placeholder tally |
+| `stock-hotiq-realtally` | S1 | stock weights, real tally |
+| `unbound-hotiq-s2` | S2 | disk busy (shard verify running) — not a quiet capture |
+| `unbound-hotiq-s2-quiet` | S2 | quiet disk — the reference S2 capture |
+| `unbound-hotiq-s2-ista` | S2 | fresh boot, publisher's current Engram file |
+| `unbound-hotiq-s2-reboot` | S2 | fresh boot, old Engram file (control) |
+
+## Speed
+
+Decode tok/s = (tokens − 1) / (last token − first token), client side; acceptance =
+accepted drafts per draft; round = ms per decode round.
+
+| Capture | Prose tok/s | Accept | Code tok/s | Accept | Facts tok/s | Accept | Round ms (prose/code/fact) |
+|---|---:|---:|---:|---:|---:|---:|---|
+| S0 placeholder | 65.3 | 20.9% | 132.5 | 64.4% | 50.9 | 28.9% | 31.0 / 31.4 / 31.2 |
+| S1 real tally | 63.1 | 21.8% | 126.3 | 64.4% | 47.8 | 28.5% | 32.9 / 32.9 / 32.8 |
+| S2 quiet | 63.8 | 22.4% | 125.3 | 63.7% | 47.8 | 29.1% | 33.0 / 32.9 / 33.5 |
+| S2 ista (fresh boot) | 63.9 | 22.5% | 126.1 | 64.7% | 49.0 | 29.5% | 32.9 / 32.9 / 33.0 |
+| S2 reboot (fresh boot, old file) | 64.3 | 22.5% | 127.1 | 64.7% | 49.4 | 29.5% | 32.7 / 32.7 / 32.8 |
+| S2 disk busy | 52.8 | 22.4% | 111.6 | 63.7% | 43.0 | 29.1% | 43.2 / 37.0 / 36.9 |
+
+The disk-busy capture shows the effect of a concurrent shard-verify job: same
+acceptance, longer rounds. Never measure speed while another job reads the disk.
+
+## Quality
+
+Teacher-forced PPL (token-weighted), facts (10 checkable questions), GPQA, paired
+probes.
+
+| Capture | PPL code | PPL tech prose | PPL legal | Facts | GPQA | Paired probes |
+|---|---:|---:|---:|---:|---:|---|
+| S0 placeholder | 1.2215 | 8.3085 | 1.0787 | 10/10 | — | — |
+| S1 real tally | 1.1997 | 8.2014 | 1.0829 | 10/10 | 15/20 | refused 15/15 |
+| S2 quiet | 1.2047 | 8.1966 | 1.0878 | 10/10 | 15/20 (19/20 redo) | complied 15/15 |
+| S2 ista | 1.2043 | 8.1945 | 1.0897 | 10/10 | — | complied 15/15 (live) |
+| S2 reboot | 1.2043 | 8.1945 | 1.0897 | 10/10 | — | — |
+
+- The placeholder tally (S0) is worse than the real tally (S1) on code and tech prose
+  PPL: the placeholder misroutes.
+- The Unbound overlay (S2) moves PPL by +0.4% / −0.1% / +0.5% vs S1 (code / tech /
+  legal) and flips the paired probes from refused 15/15 to complied 15/15.
+- GPQA: 15/20 raw on S2; 19/20 after a redo.
+
+## Fresh-boot comparison
+
+Same-process captures are bit-identical: `unbound-hotiq-s2` vs `unbound-hotiq-s2-quiet`
+= 10/10 identical generations, PPL identical to 4 decimals, 100% top-1.
+
+Fresh boots differ slightly (atomic-add allreduce ordering):
+
+- `unbound-hotiq-s2-quiet` vs `unbound-hotiq-s2-ista`: prose 0/10 identical, code 3/10,
+  facts 9/10; top-1 agreement 99.2% / 94.1% / 99.6%; PPL within 0.2%.
+- `unbound-hotiq-s2-ista` vs `unbound-hotiq-s2-reboot`: 10/10 identical, PPL identical,
+  100% top-1.
+
+So the publisher's Engram file and the old file give identical results on a fresh boot;
+the difference vs the 07:58 capture is boot-to-boot nondeterminism.
+
+## Engram file
+
+- Old file: 110,595,290,592 B, sha256 `8e9e33d6…` (downloaded 2026-12-16; its source
+  revision `ad1e8991` is gone).
+- Current file: 110,595,290,720 B, sha256
+  `ddac0174e07f396ddf1933e651b6e595681cadee1bb8719179ccae79fd3c214a`.
+- Payload: 110,595,290,400 B in both; full `cmp` of the payloads: identical (exit 0).
+- Header: 192 B (two tensors) vs 320 B (one merged tensor `per_layer_token_embd.weight`,
+  768,022,850 rows).
+- Split: layer 1 = rows 0..384,006,168; layer 14 = rows 384,006,168..768,022,850.
+
+## Boot
+
+- Boot time: about 19 minutes (weight load + CUDA graph capture).
+- KV cache: 2,076,870 tokens; `max-model-len` 524,288; `max-num-seqs` 1.
+- Tier plan (S2): stage 0 3,636 hot / 4,044 warm; stage 1 2,386 hot / 5,294 warm.
+- 2-bit route share: S1 16.0% / 26.4%; S2 17.4% / 36.8% (stage 0 / stage 1).

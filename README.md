@@ -38,7 +38,7 @@ The config, the tokenizer and the DSpark drafter (FP8, 7.93 GB in three shards) 
 
 Measured on the eight-card host, one request at a time, thinking off, greedy, TTFT
 excluded, quiet disk. S2 is the build this repository serves. The full tables and
-the receipts are in [Results](#results) and `docs/measurements.md` (being written).
+the receipts are in [Results](#results) and `hotiq-1214/docs/measurements.md`.
 
 ## What is in this repository
 
@@ -53,9 +53,9 @@ the receipts are in [Results](#results) and `docs/measurements.md` (being writte
 ## Two ways in
 
 **Clone and go.** This branch already contains the full engine tree with the
-`hotiq-1214` overlay applied. The running guide (`RUNNING.md`) and the kit
-directory (build scripts, tally tools, harness, serve configs) are being added;
-see `TODO.md`.
+`hotiq-1214` overlay applied. Build and run it as `RUNNING.md` describes; the kit
+directory (`hotiq-1214/kit/`) has the serve configs, build scripts, tally tools
+and harness.
 
 **Coming from 1Cat, or your own engine tree.** Your tree is the upstream stack
 (1CatRT V1 `899e9ed331` + sPLIt + uPLIft + kit `PP3KIT23-over-cut`). Apply our
@@ -125,8 +125,7 @@ property, and six stubs/shims for modules of the unpublished `f20d155` base.
 
 ## Running it
 
-The running guide (`RUNNING.md`) and the kit directory are being added (see
-`TODO.md`). The shape of it: build the engine tree into its own venv (Python 3.12,
+`RUNNING.md` gives the steps: build the engine tree into its own venv (Python 3.12,
 torch 2.10.0+cu128, CUDA 12.8, gcc-14) and its compiled libraries; place the model
 inputs; build the MXFP4 expert records and the routing tally; launch the profile
 (`serve-1214-hotiq-s2-ista.yaml`) with `run_1214.sh`; the API is on `:18042` and
@@ -136,8 +135,7 @@ the first token after boot takes about 19 minutes.
 
 All numbers are ours, measured on the eight-card host, one request at a time,
 thinking off, greedy, TTFT excluded, quiet disk. The prompt sets are the fixed
-fidelity set (`fidelity/prompts.json`); the arithmetic is in `docs/measurements.md`
-(being written).
+fidelity set (`fidelity/prompts.json`); the arithmetic is in `hotiq-1214/docs/measurements.md`.
 
 ### Speed
 
@@ -218,6 +216,6 @@ v100-skinny contributors; ggml for the GGUF container and the IQ formats.
 
 ## Status
 
-Work in progress: the engine tree and the `hotiq-1214` overlay are here. The
-running guide, measurements, model card and the Hugging Face model repository are
-being written. See `TODO.md` for what remains.
+The engine tree, the `hotiq-1214` overlay, the kit, the tests and the docs are here.
+The Hugging Face model repository and the model card are being prepared. See
+`TODO.md` for what remains.
