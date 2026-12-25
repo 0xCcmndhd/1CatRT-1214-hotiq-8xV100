@@ -71,11 +71,19 @@ with the same arguments restores the tree byte for byte. See `hotiq-1214/README.
 
 ## Requirements
 
+These are the host and toolchain we ran on, not a tested minimum. The hard
+requirements are the eight-card PP2×TP4 layout, the disk for the model inputs,
+and the pinned toolchain (the compiled extensions are ABI-tied to the venv's
+torch).
+
 - **Cards:** eight Tesla V100-SXM2-32GB, two pipeline stages of four (PP2×TP4).
   Tensor parallelism stays inside a stage; the hand-off between stages goes over
-  PCIe. Volta has FP16 `mma.sync` only: no FP8/BF16 tensor cores, no `cp.async`.
-- **Host:** 214 GB of RAM on our host (the Engram tables and the packed-KV host
-  arena live there), Linux, Python 3.12, CUDA 12.8, torch 2.10.0+cu128, gcc-14.
+  PCIe. The shared Engram reader requires local TP4. Volta has FP16 `mma.sync`
+  only: no FP8/BF16 tensor cores, no `cp.async`.
+- **Host:** 214 GB of RAM on our host, Linux, Python 3.12, CUDA 12.8,
+  torch 2.10.0+cu128, gcc-14. The Engram tables are read from the file with
+  `pread` (not loaded into RAM); the packed-KV host arena is small. A lower-RAM
+  host has not been tested.
 - **Disk:** about 560 GB of model inputs (GSQ-RCO shards 139 GB, Engram 111 GB,
   MXFP4 expert records 300 GB, drafter 8 GB, config/tokenizer small), plus the
   engine tree and its build.
@@ -83,8 +91,8 @@ with the same arguments restores the tree byte for byte. See `hotiq-1214/README.
   IQ4_NL sidecar; DeepSeek's config, tokenizer and DSpark drafter; unsloth's
   importance matrix (789 MB, used when re-encoding edited tensors); nokeep's
   Unbound overlay (22.65 MB) for the Unbound build.
-- **Context:** 524,288 tokens per request; the KV cache holds 2,076,870 tokens.
-  One request at a time (`max_num_seqs=1`).
+- **Context:** 524,288 tokens per request (the profile's `max-model-len`); the
+  KV cache holds 2,076,870 tokens. One request at a time (`max_num_seqs=1`).
 
 ## How it works
 
