@@ -1,0 +1,65 @@
+--- a/vllm/model_executor/layers/deepseek_v41_engram_io.py
++++ b/vllm/model_executor/layers/deepseek_v41_engram_io.py
+@@ -52,25 +52,51 @@
+     )
+ 
+ 
++# ISTA-DASLab's GSQ-RCO "shard 6 of 6" Engram sidecar carries both tables in one
++# tensor (per_layer_token_embd.weight: layer 1's rows, then layer 14's rows).
++# The split is not recorded in the file, so this model's per-layer row counts
++# are kept here and checked against the tensor's total.
++_MERGED_ENGRAM_TENSOR = "per_layer_token_embd.weight"
++_MERGED_ENGRAM_ROWS = (384_006_168, 384_016_682)
++
++
++def _iq4_nl_spec(path, t, offset, rows):
++    if int(t.tensor_type) != 20 or len(t.shape) != 2 or int(t.shape[0]) != 256:
++        raise ValueError("V4.1 shared Engram requires IQ4_NL rows of width 256")
++    return EngramTableSpec(os.path.abspath(path), offset, rows, "iq4_nl")
++
++
+ def engram_table_specs(path):
+     if path.endswith(".json"):
+         return _mxfp4_table_specs(path)
+     reader = gguf.GGUFReader(path, mode="r")
+     expected = ("blk.1.engram_embd.weight", "blk.14.engram_embd.weight")
+     tensors = {t.name: t for t in reader.tensors}
+-    if set(tensors) != set(expected):
+-        raise ValueError("V4.1 Engram sidecar must contain exactly layers 1 and 14")
+-    result = []
+-    for name in expected:
+-        t = tensors[name]
+-        if int(t.tensor_type) != 20 or len(t.shape) != 2 or int(t.shape[0]) != 256:
+-            raise ValueError("V4.1 shared Engram requires IQ4_NL rows of width 256")
+-        result.append(
+-            EngramTableSpec(
+-                os.path.abspath(path), int(t.data_offset), int(t.shape[1]), "iq4_nl"
++    if set(tensors) == set(expected):
++        return tuple(
++            _iq4_nl_spec(
++                path, tensors[name], int(tensors[name].data_offset), int(tensors[name].shape[1])
++            )
++            for name in expected
++        )
++    if set(tensors) == {_MERGED_ENGRAM_TENSOR}:
++        t = tensors[_MERGED_ENGRAM_TENSOR]
++        rows = int(t.shape[1]) if len(t.shape) == 2 else -1
++        if rows != sum(_MERGED_ENGRAM_ROWS):
++            raise ValueError(
++                f"V4.1 merged Engram tensor has {rows} rows; this model expects "
++                f"{sum(_MERGED_ENGRAM_ROWS)} ({_MERGED_ENGRAM_ROWS[0]} + {_MERGED_ENGRAM_ROWS[1]})"
+             )
++        row_bytes = int(t.data.shape[1])
++        if row_bytes != 144 or int(t.data.shape[0]) != rows:
++            raise ValueError(f"V4.1 shared Engram rows must be 144 bytes, got {row_bytes}")
++        base = int(t.data_offset)
++        first, second = _MERGED_ENGRAM_ROWS
++        return (
++            _iq4_nl_spec(path, t, base, first),
++            _iq4_nl_spec(path, t, base + first * row_bytes, second),
+         )
+-    return tuple(result)
++    raise ValueError("V4.1 Engram sidecar must contain exactly layers 1 and 14")
+ 
+ 
+ def _fingerprint(specs, maximum):

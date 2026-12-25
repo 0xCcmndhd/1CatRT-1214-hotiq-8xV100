@@ -1,0 +1,12 @@
+--- a/vllm/models/deepseek_v41/attention_ops.py
++++ b/vllm/models/deepseek_v41/attention_ops.py
+@@ -1450,6 +1450,9 @@
+             if decode and store.direct_decode:
+                 if window != 128 or count != 512 or not ring:
+                     raise ValueError("Direct decode requires the 128+512 resident packed layout")
++                from vllm.model_executor.kernels import v41k23
++
++                v41k23.load()
+                 torch.ops.v41k23.gather_hot(
+                     window_ring, window_values, positions, valid_tokens, topk,
+                     store.hot[source], keys, unused, ratio, first, keys_grid,

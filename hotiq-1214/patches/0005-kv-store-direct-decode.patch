@@ -1,0 +1,14 @@
+--- a/vllm/models/deepseek_v41/kv_store.py
++++ b/vllm/models/deepseek_v41/kv_store.py
+@@ -200,6 +200,11 @@
+ class V41PackedKV:
+     """One instance per model: packed rows for the KV source layers."""
+ 
++    @property
++    def direct_decode(self) -> bool:
++        """True when the hot ring holds every compressed row a request can address."""
++        return all(self.max_len // r <= self.hot_rows[s] for s, r in self.sources.items())
++
+     def __init__(self, sources, max_len, device, group):
+         self.sources = dict(sources)  # layer -> ratio
+         self.max_len = max_len

@@ -1,0 +1,21 @@
+hotiq-1214 — the delta overlay for DeepSeek-V4.1-Flash-1214 hot_iq on 8x V100-32GB
+Copyright (c) 2026 0xCcmndhd
+
+The files in this directory (patches/, files/, MANIFEST, apply.sh, rollback.sh,
+README.md) are offered under the MIT + NO CLAUDE License (MITNC-1.0); see LICENSE.
+
+They modify an engine tree that is not ours. That tree and its upstream kits keep
+their own licences and notices:
+
+- 1CatRT V1 (1Cat-vLLM) at commit 899e9ed331 — Apache-2.0, Copyright contributors
+  to the vLLM project and 1CatAI and contributors.
+- Volta sPLIt (ProprietaryLegal/Volta-sPLIt-DeepSeek-V4.1-Flash-1017-8xV100-SXM2-PP2xTP4)
+  — Apache-2.0, Copyright 2026 Proprietary Legal Intelligence LLC.
+- Volta Max uPLIft (ProprietaryLegal/Volta-Max-uPLIft-FP4-DeepSeek-V4.1-Flash-1017-NVFP4-8xV100-SXM2-PP2xTP4)
+  — Apache-2.0, Copyright 2026 Proprietary Legal Intelligence LLC.
+- AmPLIfy kit PP3KIT23-over-cut (ProprietaryLegal/Volta-12X-AmPLIfy-DeepSeek-V4.1-Flash-1214-NVFP4-12xV100-SXM2-PP3xTP4)
+  — Apache-2.0, Copyright 2026 Proprietary Legal Intelligence LLC; bundles
+  v100-skinny (MIT).
+- DeepSeek-V4.1-Flash-1214 weights and config — MIT, Copyright DeepSeek.
+- ISTA-DASLab GSQ-RCO GGUF — MIT.
+- nokeep labs Unbound overlay — Apache-2.0 (overlay) + MIT (Dual-RTN code).
