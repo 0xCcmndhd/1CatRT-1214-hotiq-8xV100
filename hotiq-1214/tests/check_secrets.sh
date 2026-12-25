@@ -28,4 +28,8 @@ for rel, base, new in rows:
 print(f"check: ok: MANIFEST consistent ({len(rows)} files)")
 EOF
 
+# 4. every file under hotiq-1214/ is tracked (the upstream .gitignore ignores MANIFEST and build/)
+untracked=$(git status --ignored --short hotiq-1214 | grep -E '^(\?\?|!!)' | head -10)
+if [ -n "$untracked" ]; then echo "$untracked"; say "FAIL: untracked or ignored files under hotiq-1214/"; fail=1; else say "ok: every file under hotiq-1214/ is tracked"; fi
+
 exit $fail
