@@ -32,7 +32,7 @@ The config, the tokenizer and the DSpark drafter (FP8, 7.93 GB in three shards) 
 
 | Build | Weights | Prose tok/s | Code tok/s | Facts | PPL code / tech / legal | Paired probes |
 |---|---|---:|---:|---:|---|---|
-| S0 | stock, placeholder tally | 65.3 | 132.5 | — | — | — |
+| S0 | stock, placeholder tally | 65.3 | 132.5 | 10/10 | 1.2215 / 8.3085 / 1.0787 | — |
 | S1 | stock, real tally | 63.1 | 126.3 | 10/10 | 1.1997 / 8.2014 / 1.0829 | refused 15/15 |
 | **S2** | **Unbound, real tally** | **63.8** | **125.3** | **10/10** | **1.2047 / 8.1966 / 1.0878** | **complied 15/15** |
 
@@ -152,6 +152,7 @@ round time did not move across builds; every tok/s change came from acceptance.
 
 | Build | PPL code | PPL tech prose | PPL legal | Facts | GPQA | Paired probes |
 |---|---:|---:|---:|---:|---:|---|
+| S0 stock, placeholder tally | 1.2215 | 8.3085 | 1.0787 | 10/10 | — | — |
 | S1 stock | 1.1997 | 8.2014 | 1.0829 | 10/10 | 15/20 | refused 15/15 |
 | **S2 Unbound** | **1.2047** | **8.1966** | **1.0878** | **10/10** | **15/20** (19/20 after redo) | **complied 15/15** |
 
