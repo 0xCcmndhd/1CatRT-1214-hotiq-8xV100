@@ -1,0 +1,23 @@
+name: hotiq-1214 checks
+
+on:
+  push:
+    paths:
+      - "hotiq-1214/**"
+      - "Makefile"
+      - ".github/workflows/hotiq-1214.yml"
+  pull_request:
+    paths:
+      - "hotiq-1214/**"
+      - "Makefile"
+      - ".github/workflows/hotiq-1214.yml"
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: make check
+        run: make check
+      - name: make test
+        run: make test
