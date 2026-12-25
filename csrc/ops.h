@@ -226,6 +226,9 @@ void fp8_qpn8_gemm_sm70_out(torch::Tensor out, torch::Tensor input,
                             int64_t split_k, int64_t accumulator_chains,
                             bool fast_decoder, bool prefetch_codes);
 
+void fp8_qpn8_mma_sm75_out(torch::Tensor out, torch::Tensor input,
+                           torch::Tensor codes, torch::Tensor group_scales);
+
 void fp8_qpn8_gemm_ba_split_sm70_out(torch::Tensor qkv_out, torch::Tensor z_out,
                                      torch::Tensor b_out, torch::Tensor a_out,
                                      torch::Tensor input, torch::Tensor codes,
@@ -316,13 +319,25 @@ torch::Tensor skinny_qpn_gemm_sm70(torch::Tensor x, torch::Tensor qcodes,
                                    torch::Tensor qscales, double gscale,
                                    int64_t n);
 
+void paged_prefill_attention_sm75(torch::Tensor out, torch::Tensor q,
+                                  torch::Tensor k_cache, torch::Tensor v_cache,
+                                  torch::Tensor cu_seqlens_q,
+                                  torch::Tensor seqused_k,
+                                  torch::Tensor block_table,
+                                  int64_t max_seqlen_q, double softmax_scale,
+                                  int64_t num_kv_splits);
+
+void indexer_prefill_scores_sm75(torch::Tensor out, torch::Tensor q,
+                                 torch::Tensor weights, torch::Tensor keys,
+                                 torch::Tensor key_scales);
+
 void skinny_moe_qpn_sm70(torch::Tensor x, torch::Tensor qcodes,
                          torch::Tensor qscales, torch::Tensor gscales,
                          torch::Tensor perm, torch::Tensor gids,
                          torch::Tensor goff, int64_t topk,
                          torch::Tensor y_slots, bool x_slot_major,
-                         int64_t num_tokens, int64_t splitk, int64_t nacc,
-                         int64_t scale_mode);
+                         int64_t num_tokens, int64_t splitk, int64_t scale_mode,
+                         int64_t fragment_order);
 
 void nvfp4_qpn2_gated_sm70_out(torch::Tensor out, torch::Tensor input,
                                torch::Tensor codes, torch::Tensor scales,
@@ -513,6 +528,8 @@ int64_t sm70_gemm_import_cache(torch::Tensor device_hint,
 
 int64_t sm70_gemm_export_cache(torch::Tensor device_hint,
                                const std::string& path);
+
+int64_t sm70_gemm_freeze_tuning(torch::Tensor device_hint);
 
 std::vector<torch::Tensor> awq_moe_build_strided_ptrs(torch::Tensor tm_weights,
                                                       torch::Tensor tm_scales,
@@ -979,7 +996,8 @@ int64_t ple_fast_lane_start(
     std::vector<int64_t> offsets, int64_t eos, std::vector<int64_t> result_ptrs,
     std::vector<int64_t> flag_ptrs, int64_t cache_bytes, int64_t idle_spin_us,
     bool clamp_tokens, std::optional<torch::Tensor> draft_ring,
-    int64_t ring_reqs, int64_t ring_spec);
+    int64_t ring_reqs, int64_t ring_spec, std::vector<int64_t> shard_ptrs,
+    int64_t shard_rows, bool iq4_rows);
 torch::Tensor ple_fast_lane_stats(int64_t handle);
 
 std::vector<torch::Tensor> gguf_dmv13_decode_pack(torch::Tensor raw,

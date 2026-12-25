@@ -47,6 +47,7 @@ class SM70TurboMindLinearState:
     # QPN2 launch configuration (split-K, independent accumulator chains).
     split_k: int = 0
     accumulator_chains: int = 0
+    qpn4_lazy_dense_workspace: bool = False
     native_ops: "NativeBindings" = field(init=False, repr=False, compare=False)
     provider: "PreparedLinearProvider" = field(init=False, repr=False, compare=False)
 
@@ -354,6 +355,7 @@ def _store_state(
     prescaled_scales: bool = False,
     split_k: int = 0,
     accumulator_chains: int = 0,
+    qpn4_lazy_dense_workspace: bool = False,
 ) -> None:
     state = SM70TurboMindLinearState(
         weight=weight,
@@ -370,6 +372,7 @@ def _store_state(
         prescaled_scales=prescaled_scales,
         split_k=split_k,
         accumulator_chains=accumulator_chains,
+        qpn4_lazy_dense_workspace=qpn4_lazy_dense_workspace,
     )
     setattr(layer, STATE_ATTR, state)
 
@@ -660,6 +663,7 @@ class FP8QPN8LinearState:
         group_scales: torch.Tensor,
         output_size: int,
         split_k: int,
+        decode_split_k: int,
         accumulator_chains: int,
         prefetch_codes: bool,
     ) -> None:
@@ -667,6 +671,7 @@ class FP8QPN8LinearState:
         self.group_scales = group_scales
         self.output_size = output_size
         self.split_k = split_k
+        self.decode_split_k = decode_split_k
         self.accumulator_chains = accumulator_chains
         self.prefetch_codes = prefetch_codes
 
@@ -674,14 +679,55 @@ class FP8QPN8LinearState:
 def fp8_qpn8_launch_config(k: int) -> tuple[int, int, bool]:
     """Split-K, accumulator chains and code prefetch for a QPN8 GEMM.
 
-    The dispatcher admits split-K up to 16; the measured Qwen3.8 shapes use
-    16 (K = 5120) and 12 (K = 1536) with two accumulator chains.
+    The dispatcher admits split-K up to 16; the table takes the largest of
+    16, 12 and 8 that divides K's 16-element code groups, with two
+    accumulator chains.
     """
     groups = k // QPN2_GROUP_SIZE
     for split_k in (16, 12, 8):
         if groups % split_k == 0:
             return split_k, 2, False
     raise RuntimeError(f"no QPN8 launch configuration for K={k}")
+
+
+# One CTA of the M <= 8 QPN8 GEMM covers this many output columns.
+_QPN8_COLUMNS_PER_CTA = 32
+# fp8_qpn8_occupancy_split_k was measured for the M <= 8 QPN8 GEMM only.
+QPN8_OCCUPANCY_MAX_M = 8
+
+
+def fp8_qpn8_occupancy_split_k(
+    k: int, n: int, split_k: int, device: torch.device
+) -> int:
+    """Fit the split-K of the M <= 8 QPN8 GEMM to the device's occupancy.
+
+    A CTA runs ``split_k`` warps along K (32 * split_k threads). Where a
+    split-16 CTA fills half an SM (Turing, 1024 threads per SM) and the grid
+    spills into a second wave that keeps fewer than half the SMs busy,
+    split-K 8 fits it into one wave (3-27 % faster in CUDA graphs on RTX 8000
+    at M = 1..8); with 2048 threads per SM (Volta) split-K 8 is slower there.
+    Split-K 32 for grids with no more CTAs than SMs was faster in isolation as
+    well, but on DeepSeek-V4 it gave no measurable step gain and lowered the
+    sampled draft acceptance in all eight comparisons, so it is not used.
+    """
+    properties = torch.cuda.get_device_properties(device)
+    sms = properties.multi_processor_count
+    ctas_per_sm_at = {
+        split: properties.max_threads_per_multi_processor // (32 * split)
+        for split in (8, 16)
+    }
+    ctas = n // _QPN8_COLUMNS_PER_CTA
+    groups = k // QPN2_GROUP_SIZE
+    spill = ctas - sms * ctas_per_sm_at[16]
+    if (
+        split_k == 16
+        and ctas_per_sm_at[16] <= 2
+        and 0 < spill < sms // 2
+        and ctas <= sms * ctas_per_sm_at[8]
+        and groups % 8 == 0
+    ):
+        return 8
+    return split_k
 
 
 def prepare_fp8_qpn8_dense_linear(
@@ -723,6 +769,7 @@ def prepare_fp8_qpn8_dense_linear(
             group_scales,
             n,
             split_k,
+            fp8_qpn8_occupancy_split_k(k, n, split_k, codes.device),
             accumulator_chains,
             prefetch_codes,
         ),
@@ -752,6 +799,7 @@ def apply_prepared_fp8_qpn8_linear(
         state.group_scales,
         state.output_size,
         state.split_k,
+        state.decode_split_k,
         state.accumulator_chains,
         state.prefetch_codes,
     )
@@ -760,17 +808,26 @@ def apply_prepared_fp8_qpn8_linear(
     return out.reshape(x.shape[:-1] + (state.output_size,))
 
 
-def get_nvfp4_qpn4_dense_workspace(weight: torch.Tensor) -> torch.Tensor | None:
-    device_index = weight.device.index
-    if device_index is None:
-        device_index = torch.accelerator.current_device_index()
+def get_nvfp4_qpn4_dense_workspace(
+    weight: torch.Tensor, *, temporary: bool = False
+) -> torch.Tensor | None:
+    """Admit the bounded workspace, optionally without retaining an allocation.
+
+    Temporary admission uses the same bound as resident admission. The caller
+    must drop the probe before preparing weights; neither pool nor layer owns it.
+    """
     elements = max(NVFP4_QPN4_DENSE_WORKSPACE_ELEMENTS, weight.numel() * 2)
-    cache_key = (device_index, torch.float16, elements)
-    workspace = workspace_pool(
-        "_nvfp4_qpn4_dense_workspaces", _nvfp4_qpn4_dense_workspaces
-    ).get(cache_key)
-    if workspace is not None:
-        return workspace
+    if not temporary:
+        device_index = weight.device.index
+        if device_index is None:
+            device_index = torch.accelerator.current_device_index()
+        cache_key = (device_index, torch.float16, elements)
+        pool = workspace_pool(
+            "_nvfp4_qpn4_dense_workspaces", _nvfp4_qpn4_dense_workspaces
+        )
+        workspace = pool.get(cache_key)
+        if workspace is not None:
+            return workspace
     try:
         workspace = torch.empty(
             (elements,),
@@ -779,15 +836,14 @@ def get_nvfp4_qpn4_dense_workspace(weight: torch.Tensor) -> torch.Tensor | None:
         )
     except torch.OutOfMemoryError:
         return None
-    workspace_pool("_nvfp4_qpn4_dense_workspaces", _nvfp4_qpn4_dense_workspaces)[
-        cache_key
-    ] = workspace
+    if not temporary:
+        pool[cache_key] = workspace
     return workspace
 
 
 def prepare_nvfp4_qpn4_linear(
     layer: torch.nn.Module,
-    workspace: torch.Tensor,
+    workspace: torch.Tensor | None,
     gated_silu: bool,
 ) -> None:
     """Replace one accepted NVFP4 dense weight with memory-neutral QPN4."""
@@ -814,7 +870,8 @@ def prepare_nvfp4_qpn4_linear(
         packed_weight, packed_scales = sm70_ops.nvfp4_qpn4_prepare_sm70(
             qweight, fp16_scales
         )
-    register_layer_workspace(layer, workspace, family="nvfp4")
+    if workspace is not None:
+        register_layer_workspace(layer, workspace, family="nvfp4")
     _store_state(
         layer,
         packed_weight,
@@ -826,6 +883,7 @@ def prepare_nvfp4_qpn4_linear(
         gated_silu=gated_silu,
         global_scale=global_scale,
         use_scale_code=use_scale_code,
+        qpn4_lazy_dense_workspace=workspace is None,
     )
 
 

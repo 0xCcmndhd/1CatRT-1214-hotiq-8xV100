@@ -254,6 +254,12 @@ class Sm70NvFp4Config(Sm70LinearCompatibility):
     """Captured native selectors/tuning; unused formats do not affect graph keys."""
     qpn4: bool | None = None
     """Retain the shape/model-qualified QPN4 provider."""
+    qpn4_lazy_dense_workspace: bool | None = None
+    """Auto uses native temporary scratch for eager, automatically profiled KV.
+
+    True forces temporary scratch; False forces the resident workspace.
+    Both paths retain load-time workspace admission and QPN4 qualification.
+    """
     dense_qpn2: bool = True
     """Allow native QPN2 with FP16 dense prefill on supported Turing workers."""
     qpn2: bool | None = None
@@ -274,13 +280,34 @@ class Sm70NvFp4Config(Sm70LinearCompatibility):
     loader_aliases: ClassVar[dict[str, str]] = SM70_LOADER_ALIASES["nvfp4"]
     input_aliases: ClassVar[tuple[str, ...]] = (*SM70_NVFP4_LINEAR_ALIASES.values(),)
 
-    def resolve(self, *, qualified: bool, active: bool = True) -> None:
+    def resolve(
+        self,
+        *,
+        qualified: bool,
+        active: bool = True,
+        enforce_eager: bool = False,
+        kv_cache_memory_bytes: int | None = None,
+    ) -> None:
         self.capture_inputs()
 
         self.active = self.active or active
         if self.resolved:
             return
         self.qualified = qualified
+        workspace_field = "qpn4_lazy_dense_workspace"
+        self.sources[workspace_field] = (
+            "configuration"
+            if self.qpn4_lazy_dense_workspace is not None
+            else "auto:eager-profile"
+            if enforce_eager and kv_cache_memory_bytes is None
+            else "auto:resident"
+        )
+        if self.qpn4_lazy_dense_workspace is None:
+            # Fixed KV budgets skip peak-memory deduction. Graph pools can
+            # retain temporary scratch, so auto keeps their resident contract.
+            self.qpn4_lazy_dense_workspace = (
+                enforce_eager and kv_cache_memory_bytes is None
+            )
         defaults = {
             "qpn2": qualified,
             "prefill": qualified,
@@ -532,12 +559,15 @@ class Sm70GgufConfig:
     """Host expert representation. ``shared_original`` uses one unsliced GGUF
     cold pool per local TP4 group, with a single native swap coordinator."""
 
-    expert_cache_offload_fraction: float = Field(default=0.30, gt=0.0, lt=1.0)
+    expert_cache_offload_fraction: float = Field(default=0.30, ge=0.0, lt=1.0)
     """Actual fraction of cold experts in ``shared_original`` mode. GPU spare
-    slots are additional capacity and do not reduce this fraction."""
+    slots are additional capacity and do not reduce this fraction. 0 (only with
+    ``expert_cache_spare_slots=0``) keeps every expert resident: no cold pool,
+    no swap coordinator and no decode resolve (PP2 stages)."""
 
-    expert_cache_spare_slots: int = Field(default=8, ge=1, le=64)
-    """Free GPU slots kept per layer so decode misses never wait on eviction."""
+    expert_cache_spare_slots: int = Field(default=8, ge=0, le=64)
+    """Free GPU slots kept per layer so decode misses never wait on eviction.
+    ``shared_original``: 0 exactly when ``expert_cache_offload_fraction`` is 0."""
 
     expert_cache_host_slack: float = Field(default=0.1, ge=0.0, le=1.0)
     """Extra host slots per layer, as a fraction of experts, that keep copies
@@ -640,11 +670,20 @@ class Sm70GgufConfig:
                 )
             if self.expert_cache_profile is not None:
                 raise ValueError("shared_original currently uses deterministic hot ids")
+            if (self.expert_cache_offload_fraction == 0) != (
+                self.expert_cache_spare_slots == 0
+            ):
+                raise ValueError(
+                    "A cold set of zero is expert_cache_offload_fraction=0 with "
+                    "expert_cache_spare_slots=0; any other offload needs spares"
+                )
             if (
                 self.expert_cache_prefill != "turbomind"
                 or self.expert_cache_prefill_prepare != "all"
             ):
                 raise ValueError("shared_original requires complete TurboMind prefill")
+        elif 0 < self.expert_cache_fraction < 1 and not self.expert_cache_spare_slots:
+            raise ValueError("The rank-local expert cache requires spare slots")
 
 
 @config
@@ -656,6 +695,36 @@ class Sm70RingConfig:
 
     max_bytes: int = Field(default=25600, gt=0, le=102400)
     """Largest calibrated input payload; larger messages retain NCCL."""
+
+
+@config
+class HostReduceConfig:
+    """Two-rank FP16 all-reduce through pinned host memory for GPU pairs without
+    peer access; exact, the same bits as NCCL's two-rank sum."""
+
+    enabled: bool = True
+    """Admit the operator for two-rank groups whose GPUs NCCL cannot connect
+    peer to peer."""
+
+    max_bytes: int = Field(default=262144, gt=0, le=4194304, multiple_of=16)
+    """Largest payload of the kernel mode (decode)."""
+
+    copy_engine_max_bytes: int = Field(default=0, ge=0, multiple_of=16)
+    """Largest payload of the copy-engine mode for prefill-sized all-reduces:
+    the copy engines move both tensors through the host buffer, ordered by
+    stream memory operations, so no SM polls host memory and computation on
+    other streams keeps its speed. Eager calls only; it pins four slots of
+    this size in shared host memory. 0 leaves payloads above max_bytes on
+    NCCL."""
+
+    def __post_init__(self) -> None:
+        # The copy-engine mode serves payloads above max_bytes; a smaller limit
+        # would never be reached.
+        if 0 < self.copy_engine_max_bytes <= self.max_bytes:
+            raise ValueError(
+                "host_reduce.copy_engine_max_bytes must be 0 or exceed "
+                f"max_bytes ({self.max_bytes}), got {self.copy_engine_max_bytes}"
+            )
 
 
 @config
@@ -728,6 +797,42 @@ class KernelConfig:
     - "exllama": Use Exllama mixed-precision kernels
     - "emulation": Use slow dequant-to-BF16 emulation (for testing only)"""
 
+    triton_sm7x_tensor_cores: bool = False
+    """The installed Triton lowers ``tl.dot`` to tensor cores on Volta
+    (mma.m8n8k4) and Turing (mma.m16n8k8), so SM70-family routes run their
+    Triton kernels instead of cuBLAS or hand-written ones (Turing keeps its
+    fused indexer prefill scorer, which is faster there). Stock Triton lowers
+    ``tl.dot`` to FMA before SM80; each architecture is verified against the
+    installed compiler on first use and a mismatch stops the engine."""
+
+    def use_triton_sm7x_tensor_cores(self, device_index: int | None = None) -> bool:
+        """Whether the SM70-family routes on a device take their Triton kernels.
+
+        ``device_index`` defaults to the current device; layers decide this once
+        when they are built. With the setting on, a Triton that lowers ``tl.dot``
+        to FMA on this architecture stops the engine instead of running slowly.
+        """
+        if not self.triton_sm7x_tensor_cores:
+            return False
+        import torch
+
+        from vllm.platforms import current_platform
+        from vllm.triton_utils import mma_probe, triton
+
+        if device_index is None:
+            device_index = torch.accelerator.current_device_index()
+        capability = current_platform.get_device_capability(device_index)
+        if capability is None or capability.major != 7:
+            return False
+        if not mma_probe.lowers_dot_to_mma(capability.to_int()):
+            raise RuntimeError(
+                "kernel_config.triton_sm7x_tensor_cores is set, but Triton "
+                f"{triton.__version__} ({triton.__file__}) lowers tl.dot to FMA on "
+                f"sm_{capability.to_int()}. Install the sm7x Triton or leave the "
+                "setting off."
+            )
+        return True
+
     sm70_packed_topk_gather: bool = True
     """Gather SM70 TP2/TP4 compact candidates in one lossless message."""
 
@@ -784,6 +889,16 @@ class KernelConfig:
     """Keep only losslessly packed TP4 HC shards; large M uses gathered GEMM."""
     sm70_router_weight_storage: Literal["dual", "row_major"] = "dual"
     """Read the FP16 checkpoint router directly or retain its packed duplicate."""
+
+    host_reduce: HostReduceConfig = Field(default_factory=HostReduceConfig)
+    """Two-rank host-memory all-reduce policy, resolved from peer access."""
+
+    tp_prefill_overlap_min_tokens: int = Field(default=0, ge=0)
+    """Prefill batches of at least this many tokens run as two interleaved
+    halves on a tensor-parallel engine without pipeline stages: while one half
+    all-reduces on a side stream, the other half computes. 0 keeps batches
+    whole. Every collective in the model's forward must be an all-reduce."""
+
     collective_kernel_selections: dict[str, Any] = Field(
         default_factory=dict, init=False
     )
@@ -1160,6 +1275,10 @@ class KernelConfig:
             "qsa_host_kv_reason",
             "qsa_host_kv_trim_warmup_cache",  # Startup allocator hygiene only.
             "qsa_host_kv_allocator_headroom_mib",  # Process resource limit only.
+            # Collective transport chosen outside the compiled graph.
+            "host_reduce",
+            # Micro-batch interleaving around the same compiled graph.
+            "tp_prefill_overlap_min_tokens",
         }
         if not self.qsa_host_kv_prefill_stage_tokens or not (
             self.qsa_host_kv or self.qsa_host_kv_active

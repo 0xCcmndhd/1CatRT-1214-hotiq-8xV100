@@ -84,8 +84,11 @@ def gguf_tensor_index(paths: list[Path]) -> dict[str, gguf.ReaderTensor]:
     tensors = {}
     architecture = None
     declared_total = None
+    first_reader = None
     for index, path in enumerate(paths):
         reader = GGUFReader(path)
+        if index == 0:
+            first_reader = reader
         field = reader.get_field("general.architecture")
         arch = field.contents() if field is not None else None
         if index == 0:
@@ -110,4 +113,84 @@ def gguf_tensor_index(paths: list[Path]) -> dict[str, gguf.ReaderTensor]:
         raise ValueError(
             f"GGUF declares {declared_total} tensors, found {len(tensors)}"
         )
-    return tensors
+    return _v41_llamacpp_engram_shim(tensors, first_reader)
+
+
+def _v41_llamacpp_engram_shim(tensors, reader):
+    """Convert the ISTA-DASLab 1214 llama.cpp-layout GGUF to the 1Cat layout.
+
+    The 1214 GSQ-RCO GGUF folds q_weight*k_weight into blk.L.engram_gate.weight
+    (exact: the reference only ever uses the product), names wkv
+    blk.L.engram_kv.weight, carries a VL router bias blk.L.exp_probs_b_vl.bias,
+    and keeps the Engram hash constants in metadata instead of tensors.
+    """
+    if "blk.1.engram_gate.weight" not in tensors:
+        return tensors
+    import numpy as np
+    import gguf
+
+    def field(name):
+        f = reader.get_field(name)
+        if f is None:
+            raise ValueError(f"V4.1 llama.cpp GGUF is missing metadata {name}")
+        return f.contents()
+
+    token_map = np.asarray(field("deepseek41.engram.token_map"), dtype=np.int32)
+    primes = np.asarray(field("deepseek41.ple.head_vocab_sizes"), dtype=np.int64).reshape(2, 24)
+    offsets = np.asarray(field("deepseek41.ple.head_offsets"), dtype=np.int64).reshape(2, 24)
+    # llama.cpp numbers the heads of both layers in one running table (layer
+    # 14 starts at layer 1's row count). The 1Cat reader indexes each layer's
+    # own table, and engram_offsets.weight in 1Cat-layout files starts at 0
+    # for every layer, so make each layer's offsets relative to its own table.
+    for channel in range(2):
+        span = offsets[channel] - offsets[channel, 0]
+        if not np.array_equal(
+            span, np.concatenate(([0], np.cumsum(primes[channel])[:-1]))
+        ):
+            raise ValueError(
+                "V4.1 llama.cpp GGUF head offsets do not follow the head sizes"
+            )
+    offsets = offsets - offsets[:, :1]
+    multipliers = np.asarray(field("deepseek41.ple.layer_multipliers"), dtype=np.int64).reshape(2, 4)
+
+    def synth(name, tensor_type, shape, data):
+        return gguf.ReaderTensor(
+            name=name,
+            tensor_type=tensor_type,
+            shape=np.asarray(shape, dtype=np.uint32),
+            n_elements=int(data.size),
+            n_bytes=int(data.nbytes),
+            data_offset=0,
+            data=data,
+            field=None,
+        )
+
+    out = {}
+    for name, tensor in tensors.items():
+        if name.endswith(".exp_probs_b_vl.bias"):
+            continue
+        if name.endswith(".engram_gate.weight"):
+            name = name[: -len("engram_gate.weight")] + "engram_q.weight"
+        elif name.endswith(".engram_kv.weight"):
+            name = name[: -len("engram_kv.weight")] + "engram_wkv.weight"
+        out[name] = tensor
+    for layer in (1, 14):
+        out[f"blk.{layer}.engram_k.weight"] = synth(
+            f"blk.{layer}.engram_k.weight",
+            gguf.GGMLQuantizationType.F32,
+            (5120, 4),
+            np.ones((4, 5120), dtype=np.float32),
+        )
+    out["engram_token_map.weight"] = synth(
+        "engram_token_map.weight", gguf.GGMLQuantizationType.I32, (token_map.size,), token_map
+    )
+    out["engram_primes.weight"] = synth(
+        "engram_primes.weight", gguf.GGMLQuantizationType.I64, (24, 2), primes
+    )
+    out["engram_offsets.weight"] = synth(
+        "engram_offsets.weight", gguf.GGMLQuantizationType.I64, (24, 2), offsets
+    )
+    out["engram_multipliers.weight"] = synth(
+        "engram_multipliers.weight", gguf.GGMLQuantizationType.I64, (4, 2), multipliers
+    )
+    return out

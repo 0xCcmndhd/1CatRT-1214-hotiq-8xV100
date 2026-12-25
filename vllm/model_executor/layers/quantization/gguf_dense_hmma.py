@@ -6,6 +6,7 @@ import numpy as np
 import torch
 
 from vllm.config import get_current_vllm_config_or_none
+from vllm.models.deepseek_v41 import prompt_cache
 from vllm.model_executor.kernels.gguf import GGUFOperatorCapability, decoder_family
 from vllm.model_executor.kernels.linear.mixed_precision.sm70_gguf import (
     _get_affine_blas_workspace,
@@ -203,9 +204,21 @@ def restore_and_apply(
         .view(dtype)
         .view(k // group, n)
     )
-    torch.ops._C.gguf_dense_restore_canonical_sm70_out(
-        weight, stats, codes, high, scale, fmt, k, n
-    )
+    cached = None
+    if prompt_cache.ENABLED and rows.shape[0] > 64:
+        half = prompt_cache.pair(
+            rows, codes, high, scale, fmt, k, n, weight, stats
+        )
+        if half is not None:
+            torch.mm(rows, half, out=output)
+            return
+        cached = prompt_cache.packed(codes, high, scale, fmt, k, n, weight, stats)
+    if cached is None:
+        torch.ops._C.gguf_dense_restore_canonical_sm70_out(
+            weight, stats, codes, high, scale, fmt, k, n
+        )
+    else:
+        weight, stats = cached
     # The descriptor is carried from the original converter, before its bank
     # is replaced. Defaults are supplied only by the multi-segment wrapper.
     if k_ld is None:

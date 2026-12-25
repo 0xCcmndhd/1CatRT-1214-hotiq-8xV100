@@ -2,6 +2,7 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 
 import logging
+import os
 import time
 from abc import ABC, abstractmethod
 from collections.abc import Callable
@@ -399,6 +400,40 @@ class PerEngineStatLoggerAdapter(AggregateStatLoggerBase):
     def log_engine_initialized(self):
         for per_engine_stat_logger in self.per_engine_stat_loggers.values():
             per_engine_stat_logger.log_engine_initialized()
+
+
+_V41_STORE_GAUGES: dict = {}
+
+
+def record_v41_store(gauge_cls, stats: dict, engine_idx: int) -> None:
+    """VLLM_V41_STORE (item 5): the store's entries and bytes by kind and
+    tier, and its cumulative hits, refusals by reason and refused pins, as
+    gauges (created at the first stats, so nothing appears with the store off)."""
+
+    def gauge(name: str, doc: str, labels: tuple[str, ...]):
+        if name not in _V41_STORE_GAUGES:
+            _V41_STORE_GAUGES[name] = gauge_cls(
+                name=name, documentation=doc, multiprocess_mode="mostrecent",
+                labelnames=("engine", *labels),
+            )
+        return _V41_STORE_GAUGES[name]
+
+    entries = gauge("vllm:v41_store_entries", "Store entries by kind and tier.", ("kind", "tier"))
+    for key, n in stats["entries"].items():
+        kind, tier = key.split("/")
+        entries.labels(str(engine_idx), kind, tier).set(n)
+    nbytes = gauge("vllm:v41_store_bytes", "Store bytes by pool and medium.", ("pool", "medium"))
+    for key, n in stats["bytes"].items():
+        pool, medium = key.split("/")
+        nbytes.labels(str(engine_idx), pool, medium).set(n)
+    gauge("vllm:v41_store_hits", "Store hits since start.", ()).labels(
+        str(engine_idx)).set(stats["hits"])
+    refused = gauge("vllm:v41_store_refused", "Entries refused at a hit, by reason.",
+                    ("reason",))
+    for reason, n in stats["refused"].items():
+        refused.labels(str(engine_idx), reason).set(n)
+    gauge("vllm:v41_store_pins_refused", "Pins refused since start.", ()).labels(
+        str(engine_idx)).set(stats["pins_refused"])
 
 
 class PrometheusStatLogger(AggregateStatLoggerBase):
@@ -1031,6 +1066,12 @@ class PrometheusStatLogger(AggregateStatLoggerBase):
                 ],
             )
 
+        # draft-checking item 2a: the DSpark cut's series, present from boot at
+        # zero; None (nothing imported or registered) with the cut off.
+        self.dspark_cut_prom = DSparkCutProm.for_config(
+            self._gauge_cls, vllm_config, engine_indexes
+        )
+
     def log_metrics_info(self, type: str, config_obj: SupportsMetricsInfo):
         metrics_info = config_obj.metrics_info()
         metrics_info["engine"] = ""
@@ -1079,6 +1120,8 @@ class PrometheusStatLogger(AggregateStatLoggerBase):
                 scheduler_stats.num_skipped_waiting_reqs
             )
             self.gauge_kv_cache_usage[engine_idx].set(scheduler_stats.kv_cache_usage)
+            if scheduler_stats.v41_store is not None:
+                record_v41_store(self._gauge_cls, scheduler_stats.v41_store, engine_idx)
 
             self.counter_prefix_cache_queries[engine_idx].inc(
                 scheduler_stats.prefix_cache_stats.queries
@@ -1086,6 +1129,13 @@ class PrometheusStatLogger(AggregateStatLoggerBase):
             self.counter_prefix_cache_hits[engine_idx].inc(
                 scheduler_stats.prefix_cache_stats.hits
             )
+            if scheduler_stats.dspark_cut is not None:
+                if self.dspark_cut_prom is None:
+                    raise RuntimeError(
+                        "DSpark cut statistics arrived but VLLM_DSPARK_CUT_MODE is off "
+                        "in the front end"
+                    )
+                self.dspark_cut_prom.record(scheduler_stats.dspark_cut, engine_idx)
 
             if scheduler_stats.connector_prefix_cache_stats is not None:
                 self.counter_connector_prefix_cache_queries[engine_idx].inc(
@@ -1357,3 +1407,72 @@ class StatLoggerManager:
     def log_engine_initialized(self):
         for agg_logger in self.stat_loggers:
             agg_logger.log_engine_initialized()
+
+
+class DSparkCutProm:
+    """draft-checking item 2a (VLLM_DSPARK_CUT_MODE shadow/on) on /metrics.
+
+    Built with the logger, so every series is present from boot at zero (a
+    tool reading /metrics before the first round reads zeros, not "absent");
+    nothing exists with the cut off. Gauges, cumulative since start:
+    vllm:dspark_cut_rounds (shadow rounds counted), vllm:dspark_cut_unpaired_rounds
+    (verify rounds with no lengths; expected 0), vllm:dspark_cut_table
+    {rule, L, k} (rounds by the length L the rule would have chosen and the
+    drafts k accepted), vllm:dspark_cut_wait_seconds and _wait_rounds (on: the
+    host wait for the cut), vllm:dspark_cut_verify_length{L} (on: rounds by
+    drafts verified)."""
+
+    def __init__(self, gauge_cls, zero: dict, engine_indexes: list[int]) -> None:
+        def gauge(name: str, doc: str, labels: tuple[str, ...]):
+            return gauge_cls(
+                name=name,
+                documentation=doc,
+                multiprocess_mode="mostrecent",
+                labelnames=("engine", *labels),
+            )
+
+        self.rounds = gauge("vllm:dspark_cut_rounds", "DSpark shadow rounds counted.", ())
+        self.table = gauge(
+            "vllm:dspark_cut_table",
+            "DSpark shadow rounds by cut length L and drafts accepted k.",
+            ("rule", "L", "k"),
+        )
+        self.unpaired = gauge(
+            "vllm:dspark_cut_unpaired_rounds",
+            "DSpark verify rounds with no shadow lengths (expected 0).",
+            (),
+        )
+        self.wait_s = gauge("vllm:dspark_cut_wait_seconds", "DSpark cut host wait, seconds.", ())
+        self.wait_rounds = gauge("vllm:dspark_cut_wait_rounds", "DSpark cut rounds waited for.", ())
+        self.verify = gauge(
+            "vllm:dspark_cut_verify_length", "DSpark cut rounds by drafts verified.", ("L",)
+        )
+        for engine_idx in engine_indexes:
+            self.record(zero, engine_idx)
+
+    @staticmethod
+    def for_config(gauge_cls, vllm_config, engine_indexes: list[int]) -> "DSparkCutProm | None":
+        """None (and nothing imported) with VLLM_DSPARK_CUT_MODE off."""
+        mode = os.environ.get("VLLM_DSPARK_CUT_MODE", "off")
+        if mode == "off" or vllm_config.speculative_config is None:
+            return None
+        from vllm.v1.core.sched.dspark_cut_stats import CutStats
+        from vllm.v1.worker.gpu.spec_decode.dspark.cut import parse_mode
+
+        zero = CutStats(
+            parse_mode(mode), vllm_config.speculative_config.num_speculative_tokens
+        ).snapshot()
+        return DSparkCutProm(gauge_cls, zero, engine_indexes)
+
+    def record(self, stats: dict, engine_idx: int) -> None:
+        e = str(engine_idx)
+        self.rounds.labels(e).set(stats["rounds"])
+        for rule, grid in zip(stats["rules"], stats["tables"], strict=True):
+            for length, row in enumerate(grid):
+                for k, n in enumerate(row):
+                    self.table.labels(e, rule, str(length), str(k)).set(n)
+        self.unpaired.labels(e).set(stats["unpaired"])
+        self.wait_s.labels(e).set(stats["wait_s"])
+        self.wait_rounds.labels(e).set(stats["wait_rounds"])
+        for length, n in enumerate(stats["on_lengths"]):
+            self.verify.labels(e, str(length)).set(n)

@@ -2,17 +2,25 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 
 import itertools
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Literal, overload
+from typing import TYPE_CHECKING, Literal, overload
 
 import vllm.envs as envs
 from vllm.distributed.kv_events import BlockStored, KVCacheEvent
 from vllm.logger import init_logger
+from vllm.models.deepseek_v41 import prefill_skip as v41_prefill_skip
 from vllm.utils.math_utils import cdiv
 from vllm.v1.core.kv_cache_coordinator import get_kv_cache_coordinator
 from vllm.v1.core.kv_cache_metrics import KVCacheMetricsCollector
-from vllm.v1.core.kv_cache_utils import KVCacheBlock
+from vllm.v1.core.kv_cache_utils import BlockHashListWithBlockSize, KVCacheBlock
+from vllm.v1.core.partial_prefix_cache import PartialEntry, PartialPrefixCache
+from vllm.v1.core.single_type_kv_cache_manager import (
+    FullAttentionManager,
+    MambaManager,
+    SlidingWindowManager,
+)
 from vllm.v1.kv_cache_interface import (
     AttentionSpec,
     CrossAttentionSpec,
@@ -24,12 +32,20 @@ from vllm.v1.kv_cache_interface import (
 from vllm.v1.metrics.stats import PrefixCacheStats
 from vllm.v1.request import Request
 
+if TYPE_CHECKING:
+    from vllm.v1.core.sched.v41_multi_seq import V41SlotTable
+
 logger = init_logger(__name__)
 
 
 _V41_SESSION_PREFIX = envs.VLLM_V41_SESSION_PREFIX == "1"
-# A hit at P needs window rows [P - 128, P) still in the 256-row rings.
-_V41_RING_REACH = 128
+# A hit at P needs window rows [P - 128, P) still in the 256-row rings. Rejected
+# drafts (5 draft tokens) reach processed + 4 and overwrite the slots of
+# P - 128 .. P - 125 when the hit is 125-128 behind (1Cat #1341): default 124.
+_V41_RING_REACH = int(envs.VLLM_V41_RING_REACH)
+# VLLM_V41_PREFILL_SKIP_ROWS: a request freed inside or just after its skipped
+# prefill chunks leaves window rings that no hit may read (prefill_skip.py).
+_V41_PREFILL_SKIP_ROWS = v41_prefill_skip.skip_rows()
 
 
 @dataclass
@@ -132,6 +148,7 @@ class KVCacheManager:
         pcp_world_size: int = 1,
         metrics_collector: KVCacheMetricsCollector | None = None,
         prefix_cache_retention_interval: int | None = None,
+        partial_prefix_cache: bool = False,
     ) -> None:
         self.max_model_len = max_model_len
         # When unset, fall back to `max_model_len` so the recycling-aware cap
@@ -167,6 +184,15 @@ class KVCacheManager:
         self.num_kv_cache_groups = len(kv_cache_config.kv_cache_groups)
         self.block_pool = self.coordinator.block_pool
         self.kv_cache_config = kv_cache_config
+        self._step = 0
+        self._block_copies: list[tuple[int, int]] = []
+        # (release step, blocks): copy endpoints kept until the copy has run.
+        self._deferred_release: list[tuple[int, list[KVCacheBlock]]] = []
+        # (request, boundary, num_preemptions) whose step ends at a boundary.
+        self._pending_snapshots: list[tuple[Request, int, int]] = []
+        self.partial_cache: PartialPrefixCache | None = None
+        if partial_prefix_cache and enable_caching:
+            self._init_partial_prefix_cache(hash_block_size)
         self.kv_cache_event_metadata = tuple(
             (
                 get_kv_cache_spec_kind(group.kv_cache_spec).value,
@@ -207,8 +233,13 @@ class KVCacheManager:
 
     # V4.1 window rings hold only the last executed sequence's recent rows.
     _v41_last: tuple[list[int], int] | None = None
+    # VLLM_V41_MULTI_SEQ: one session record per device-state slot instead
+    # (set by the scheduler; v41_multi_seq.py).
+    v41_multi_seq_slots: "V41SlotTable | None" = None
 
     def _v41_session_hit(self, request: Request, hit: int) -> bool:
+        if self.v41_multi_seq_slots is not None:
+            return self.v41_multi_seq_slots.session_hit(request, hit)
         last = self._v41_last
         if last is None or hit % 2:
             return False
@@ -216,6 +247,275 @@ class KVCacheManager:
         if not processed - _V41_RING_REACH <= hit <= processed:
             return False
         return list(request.all_token_ids)[:hit] == tokens[:hit]
+
+    def _v41_grain(self) -> int:
+        """Hit granularity: the lcm of the KV cache groups' block sizes."""
+        return math.lcm(
+            *(group.kv_cache_spec.block_size for group in self.kv_cache_config.kv_cache_groups)
+        )
+
+    def _v41_snapshot_hit(
+        self, request: Request, pool_hit: int
+    ) -> tuple[tuple[list[KVCacheBlock], ...] | None, int, int]:
+        """VLLM_V41_SNAPSHOT_HIT, after the session guard refused the pool hit:
+        (blocks, hit, slot) of the hit at the end of a free slot's snapshot
+        prompt (V41SlotTable.snapshot_hit). No hit: blocks None and hit 0,
+        with slot -1 (no snapshot gives one; always so with the switch off)
+        or the slot whose snapshot hit the pool did not serve."""
+        slots = self.v41_multi_seq_slots
+        if slots is None or not slots.snapshot_hits:
+            return None, 0, -1
+        grain = self._v41_grain()
+        hit = slots.snapshot_hit(request, pool_hit, grain)
+        if not hit:
+            return None, 0, -1
+        # The blocks of the pool hit are not the blocks of a shorter hit (a
+        # sliding-window group returns only the blocks of its last window), so
+        # look the shorter hit up. One more grain, because an EAGLE group
+        # matches one block past the hit and drops it.
+        blocks, served = self.coordinator.find_longest_cache_hit(
+            request.block_hashes, hit + grain
+        )
+        if served != hit:
+            return None, 0, slots.snapshot_unserved(request)
+        request.shared_prefix_boundary = self.coordinator.shared_prefix_boundary
+        return blocks, hit, slots.matched[request.request_id]
+
+    def _init_partial_prefix_cache(self, hash_block_size: int) -> None:
+        managers = self.coordinator.single_type_managers
+        supported = any(isinstance(m, MambaManager) for m in managers) and all(
+            type(m) in (FullAttentionManager, SlidingWindowManager)
+            or (isinstance(m, MambaManager) and m.mamba_cache_mode == "align")
+            for m in managers
+        )
+        if not supported:
+            logger.warning(
+                "Partial prefix cache supports full-attention, sliding-window "
+                "and aligned Mamba groups; keeping block-aligned hits "
+                "(groups: %s).",
+                [type(m).__name__ for m in managers],
+            )
+            return
+        self.hash_block_size = hash_block_size
+        # Entries are keyed under the last block boundary shared by all groups.
+        self.partial_block_size = max(m.block_size for m in managers)
+        if any(self.partial_block_size % m.block_size for m in managers):
+            logger.warning("Partial prefix cache needs nested block sizes.")
+            return
+        self.partial_cache = PartialPrefixCache(
+            block_pool=self.block_pool,
+            # Allocation reclaims entries under pressure; the bound keeps a
+            # burst of new turns from displacing the full-block cache.
+            max_blocks=max(2 * len(managers), self.block_pool.num_gpu_blocks // 4),
+        )
+        logger.info(
+            "Partial prefix cache enabled: %d-token boundary blocks, %d groups, "
+            "up to %d entry blocks.",
+            self.partial_block_size,
+            len(managers),
+            self.partial_cache.max_blocks,
+        )
+
+    def _partial_parent(self, request: Request, boundary: int):
+        """(parent hash, start of the tail) for a boundary."""
+        block_start = boundary // self.partial_block_size * self.partial_block_size
+        index = block_start // self.hash_block_size - 1
+        return (request.block_hashes[index] if index >= 0 else None), block_start
+
+    def _partial_key(self, request: Request, boundary: int):
+        parent, block_start = self._partial_parent(request, boundary)
+        lora_id = request.lora_request.lora_int_id if request.lora_request else 0
+        return (
+            parent,
+            tuple(request.all_token_ids[block_start:boundary]),
+            request.cache_salt,
+            lora_id,
+        )
+
+    def _partial_block_range(self, manager, boundary: int) -> tuple[int, int]:
+        """Block indices ``[first, last]`` an entry keeps for one group."""
+        block_size = manager.block_size
+        last = (boundary - 1) // block_size
+        if isinstance(manager, SlidingWindowManager):
+            first = max(0, boundary - (manager.sliding_window - 1)) // block_size
+            return min(first, last), last
+        return last, last
+
+    def partial_prefix_stops(
+        self, request: Request, start: int, end: int
+    ) -> tuple[int, ...]:
+        """Boundaries inside ``(start, end)`` whose state must be kept."""
+        if self.partial_cache is None or not request.prefix_cache_boundaries:
+            return ()
+        hashed = len(request.block_hashes) * self.hash_block_size
+        return tuple(
+            b
+            for b in request.prefix_cache_boundaries
+            if start < b < end
+            and b % self.partial_block_size
+            and b // self.partial_block_size * self.partial_block_size <= hashed
+            and not self.partial_cache.contains(self._partial_key(request, b))
+        )
+
+    def _partial_prefix_hit(
+        self, request: Request, hit_length: int, max_length: int
+    ) -> tuple[tuple[list[KVCacheBlock], ...], int] | None:
+        cache = self.partial_cache
+        if cache is None or not cache.entries:
+            return None
+        hashes = request.block_hashes
+        lora_id = request.lora_request.lora_int_id if request.lora_request else 0
+        tokens = request.all_token_ids
+        ratio = self.partial_block_size // self.hash_block_size
+        entry = None
+        for num_blocks in range(
+            min(len(hashes) // ratio, max_length // self.partial_block_size),
+            hit_length // self.partial_block_size - 1,
+            -1,
+        ):
+            parent = hashes[num_blocks * ratio - 1] if num_blocks else None
+            if parent not in cache.by_parent:
+                continue
+            entry = cache.lookup(
+                parent,
+                tokens,
+                num_blocks * self.partial_block_size,
+                max_length,
+                request.cache_salt,
+                lora_id,
+                self._step,
+            )
+            if entry is not None and entry.length > hit_length:
+                break
+            entry = None
+        if entry is None:
+            return None
+        boundary = entry.length
+        blocks: list[list[KVCacheBlock]] = []
+        for group_id, manager in enumerate(self.coordinator.single_type_managers):
+            first, _ = self._partial_block_range(manager, boundary)
+            if isinstance(manager, FullAttentionManager):
+                group_hashes = (
+                    hashes
+                    if manager.block_size == self.hash_block_size
+                    else BlockHashListWithBlockSize(
+                        hashes, self.hash_block_size, manager.block_size
+                    )
+                )
+                full = []
+                for i in range(first):
+                    cached = self.block_pool.get_cached_block(
+                        group_hashes[i], [group_id]
+                    )
+                    if cached is None:
+                        return None
+                    full.append(cached[0])
+                blocks.append(full + entry.blocks[group_id])
+            else:
+                blocks.append(
+                    [self.block_pool.null_block] * first + entry.blocks[group_id]
+                )
+        demand = {group_id: 1 for group_id, copy in enumerate(entry.copy_last) if copy}
+        if not self.block_pool.can_allocate_group_blocks(demand):
+            return None
+        request.partial_prefix_entry = entry
+        return tuple(blocks), boundary
+
+    def _defer_release(self, blocks: list[KVCacheBlock]) -> None:
+        # Async scheduling runs up to two steps ahead of the worker; the copy
+        # emitted in this step has executed once three more steps started.
+        self._deferred_release.append((self._step + 3, blocks))
+
+    def _redirect_partial_hit(self, request: Request, entry: PartialEntry) -> None:
+        """Copy-on-write: continue the request on private copies."""
+        sources = []
+        for group_id, manager in enumerate(self.coordinator.single_type_managers):
+            req_blocks = manager.req_to_blocks[request.request_id]
+            last = len(req_blocks) - 1
+            assert req_blocks[last] is entry.blocks[group_id][-1]
+            # Blocks before the last one are full and only read.
+            manager.num_cached_block[request.request_id] = (
+                last if entry.copy_last[group_id] else last + 1
+            )
+            if not entry.copy_last[group_id]:
+                continue
+            source = req_blocks[last]
+            target = self.block_pool.get_new_blocks(1, group_id)[0]
+            req_blocks[last] = target
+            self._block_copies.append((source.block_id, target.block_id))
+            sources.append(source)
+        # Keep the reference taken by the cache hit until the copy has run.
+        if sources:
+            self._defer_release(sources)
+
+    def _materialize_snapshots(self) -> None:
+        cache = self.partial_cache
+        assert cache is not None
+        pending, self._pending_snapshots = self._pending_snapshots, []
+        managers = self.coordinator.single_type_managers
+        for request, boundary, num_preemptions in pending:
+            if request.num_preemptions != num_preemptions or request.is_finished():
+                continue
+            key = self._partial_key(request, boundary)
+            if cache.contains(key):
+                continue
+            sources: list[list[KVCacheBlock]] = []
+            for manager in managers:
+                req_blocks = manager.req_to_blocks.get(request.request_id)
+                first, last = self._partial_block_range(manager, boundary)
+                if not req_blocks or len(req_blocks) <= last:
+                    break
+                group_sources = req_blocks[first : last + 1]
+                if any(block.is_null for block in group_sources):
+                    break
+                sources.append(group_sources)
+            if len(sources) != len(managers):
+                continue
+            demand = {g: len(blocks) for g, blocks in enumerate(sources)}
+            while not self.block_pool.can_allocate_group_blocks(demand):
+                if not cache.evict_one():
+                    break
+            if not self.block_pool.can_allocate_group_blocks(demand):
+                continue
+            targets: list[list[KVCacheBlock]] = []
+            for group_id, group_sources in enumerate(sources):
+                group_targets = self.block_pool.get_new_blocks(
+                    len(group_sources), group_id
+                )
+                for source, target in zip(group_sources, group_targets):
+                    self._block_copies.append((source.block_id, target.block_id))
+                targets.append(group_targets)
+            flat = [block for blocks in sources for block in blocks]
+            # The request may release these blocks this step.
+            self.block_pool.touch(flat)
+            self._defer_release(flat)
+            cache.insert(
+                PartialEntry(
+                    key=key,
+                    length=boundary,
+                    blocks=targets,
+                    copy_last=[boundary % m.block_size != 0 for m in managers],
+                    ready_step=self._step,
+                )
+            )
+
+    def _reclaim_partial_blocks(self, num_blocks: int) -> bool:
+        """Whether ``num_blocks`` are free, releasing partial entries if needed.
+
+        Partial entries only save recomputation, so running requests take
+        precedence over them.
+        """
+        if num_blocks <= self.block_pool.get_num_free_blocks():
+            return True
+        cache = self.partial_cache
+        while cache is not None and cache.evict_one():
+            if num_blocks <= self.block_pool.get_num_free_blocks():
+                return True
+        return False
+
+    def take_block_copies(self) -> list[tuple[int, int]]:
+        copies, self._block_copies = self._block_copies, []
+        return copies
 
     def get_computed_blocks(self, request: Request) -> tuple[KVCacheBlocks, int]:
         """Get the computed (cached) blocks for the request.
@@ -234,7 +534,15 @@ class KVCacheManager:
         # (which happens when the request requires prompt logprobs
         # or calls a pooling model with all pooling).
         request.shared_prefix_boundary = 0
+        request.partial_prefix_entry = None
+        slots = self.v41_multi_seq_slots
+        store_on = slots is not None and slots.store is not None
+        if store_on:
+            request.v41_store_hit = None
+            request.v41_store_restore = None
+            slots.store_release(request.request_id)  # a lookup not admitted
         if not self.enable_caching or request.skip_reading_prefix_cache:
+            self._v41_note_prefix(request, None, 0)
             return self.empty_kv_cache_blocks, 0
 
         # NOTE: When all tokens hit the cache, we must recompute the last token
@@ -253,13 +561,32 @@ class KVCacheManager:
         # Keep the existing two-value lookup API used by 1Cat connectors. The
         # synchronous coordinator exposes the junction from this lookup only.
         request.shared_prefix_boundary = self.coordinator.shared_prefix_boundary
+        pool_hit = num_new_computed_tokens
+        snapshot_slot = -1
         if (
             _V41_SESSION_PREFIX
             and num_new_computed_tokens
             and not self._v41_session_hit(request, num_new_computed_tokens)
         ):
-            request.shared_prefix_boundary = 0
-            return self.empty_kv_cache_blocks, 0
+            blocks, num_new_computed_tokens, snapshot_slot = self._v41_snapshot_hit(
+                request, pool_hit
+            )
+            if blocks is None:
+                request.shared_prefix_boundary = 0
+                self._v41_note_prefix(
+                    request, pool_hit, 0, snapshot_slot, unserved=snapshot_slot >= 0
+                )
+                if store_on:
+                    # VLLM_V41_STORE: today's decision is cold; ask the store.
+                    slots.store_lookup(request, self._v41_grain())
+                return self.empty_kv_cache_blocks, 0
+            computed_blocks = blocks
+
+        partial = self._partial_prefix_hit(
+            request, num_new_computed_tokens, max_cache_hit_length
+        )
+        if partial is not None:
+            computed_blocks, num_new_computed_tokens = partial
 
         if self.log_stats:
             assert self.prefix_cache_stats is not None
@@ -269,7 +596,34 @@ class KVCacheManager:
                 preempted=request.num_preemptions > 0,
             )
 
+        self._v41_note_prefix(request, pool_hit, num_new_computed_tokens, snapshot_slot)
+        if store_on and num_new_computed_tokens == 0:
+            # VLLM_V41_STORE: the pool holds nothing for the prompt (cold).
+            slots.store_lookup(request, self._v41_grain())
         return self.create_kv_cache_blocks(computed_blocks), num_new_computed_tokens
+
+    def _v41_note_prefix(
+        self,
+        request: Request,
+        pool_hit: int | None,
+        hit: int,
+        snapshot_slot: int = -1,
+        unserved: bool = False,
+    ) -> None:
+        """VLLM_V41_PREFIX_LOG: hand the lookup to the slot table (no effect on it).
+        snapshot_slot: the slot whose snapshot the lookup took (-1: none);
+        unserved: the pool did not serve that hit."""
+        slots = self.v41_multi_seq_slots
+        if slots is None or not slots.log_prefix:
+            return
+        slots.note(
+            request,
+            pool_hit,
+            hit,
+            self._v41_grain(),
+            snapshot_slot,
+            unserved,
+        )
 
     def allocate_slots(
         self,
@@ -394,7 +748,7 @@ class KVCacheManager:
                 num_tokens_main_model=full_num_tokens,
                 apply_admission_cap=True,
             )
-            if num_blocks_to_allocate > self.block_pool.get_num_free_blocks():
+            if not self._reclaim_partial_blocks(num_blocks_to_allocate):
                 return None
 
         num_tokens_main_model = total_computed_tokens + num_new_tokens
@@ -426,8 +780,16 @@ class KVCacheManager:
             + num_external_computed_tokens,
             num_tokens_main_model=num_tokens_main_model,
         )
+        partial_entry = (
+            request.partial_prefix_entry
+            if new_computed_block_list is not self.empty_kv_cache_blocks.blocks
+            else None
+        )
+        if partial_entry is not None:
+            # Private copy-on-write blocks.
+            num_blocks_to_allocate += sum(partial_entry.copy_last)
 
-        if num_blocks_to_allocate > self.block_pool.get_num_free_blocks():
+        if not self._reclaim_partial_blocks(num_blocks_to_allocate):
             # Cannot allocate new blocks
             return None
 
@@ -443,6 +805,9 @@ class KVCacheManager:
                 num_local_computed_tokens=num_local_computed_tokens,
                 num_external_computed_tokens=num_external_computed_tokens,
             )
+            if partial_entry is not None:
+                self._redirect_partial_hit(request, partial_entry)
+                request.partial_prefix_entry = None
 
         new_blocks = self.coordinator.allocate_new_blocks(
             request.request_id,
@@ -467,6 +832,19 @@ class KVCacheManager:
         )
         self.coordinator.cache_blocks(request, num_tokens_to_cache)
 
+        if self.partial_cache is not None and request.prefix_cache_boundaries:
+            step_end = total_computed_tokens + num_new_tokens
+            if (
+                step_end in request.prefix_cache_boundaries
+                and step_end % self.partial_block_size
+                and step_end < request.num_prompt_tokens
+            ):
+                # The state at ``step_end`` exists once this step has run;
+                # snapshot it before the next step advances it.
+                self._pending_snapshots.append(
+                    (request, step_end, request.num_preemptions)
+                )
+
         return self.create_kv_cache_blocks(new_blocks)
 
     def free(self, request: Request) -> None:
@@ -477,8 +855,27 @@ class KVCacheManager:
         Args:
             request: The request to free the blocks.
         """
-        if _V41_SESSION_PREFIX:
-            self._v41_last = (list(request.all_token_ids), request.num_computed_tokens)
+        if self.v41_multi_seq_slots is not None:
+            self.v41_multi_seq_slots.release(
+                request,
+                record_session=v41_prefill_skip.session_record_ok(
+                    request.num_computed_tokens,
+                    request.num_prompt_tokens,
+                    _V41_PREFILL_SKIP_ROWS,
+                ),
+            )
+        elif _V41_SESSION_PREFIX:
+            if _V41_PREFILL_SKIP_ROWS and not v41_prefill_skip.session_record_ok(
+                request.num_computed_tokens,
+                request.num_prompt_tokens,
+                _V41_PREFILL_SKIP_ROWS,
+            ):
+                self._v41_last = None
+            else:
+                self._v41_last = (
+                    list(request.all_token_ids),
+                    request.num_computed_tokens,
+                )
         self.coordinator.free(request.request_id)
 
     def remove_skipped_blocks(
@@ -518,6 +915,11 @@ class KVCacheManager:
             bool: True if the prefix cache is successfully reset,
             False otherwise.
         """
+        if self.partial_cache is not None:
+            self.partial_cache.clear()
+            for _, blocks in self._deferred_release:
+                self.block_pool.free_blocks(blocks)
+            self._deferred_release = []
         if not self.block_pool.reset_prefix_cache():
             return False
         if self.log_stats:
@@ -661,4 +1063,15 @@ class KVCacheManager:
 
     def new_step_starts(self) -> None:
         """Called when a new step is started."""
+        self._step += 1
+        if self._deferred_release:
+            keep = []
+            for release_step, blocks in self._deferred_release:
+                if release_step <= self._step:
+                    self.block_pool.free_blocks(blocks)
+                else:
+                    keep.append((release_step, blocks))
+            self._deferred_release = keep
+        if self._pending_snapshots:
+            self._materialize_snapshots()
         self.coordinator.new_step_starts()

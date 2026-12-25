@@ -56,6 +56,7 @@ from .inputs import (
     TokPrompt,
 )
 from .inputs.preprocess import extract_target_prompt
+from . import prefix_token_cache, span_token_cache
 from .params import ChatParams, TokenizeParams
 
 if TYPE_CHECKING:
@@ -69,6 +70,70 @@ logger = init_logger(__name__)
 
 
 _T = TypeVar("_T", bound=TokenizerLike, default=TokenizerLike)
+
+
+
+def _prefix_cached(tokenizer, text, kwargs):
+    """VLLM_V41_PREFIX_TOKEN_CACHE (renderers/prefix_token_cache.py): the ids, or None when the switch is off or the
+    call is not one the cache serves (then the caller makes today's call). A cache miss makes today's call here,
+    tokenizer.encode(text, **kwargs), and caches its result. Blocking: run it in the renderer's executor."""
+    if prefix_token_cache.MODE == "0":
+        return None
+    max_length = prefix_token_cache.served_max_length(kwargs)
+    if max_length is False:
+        return None
+    cache = prefix_token_cache.cache_for(tokenizer)
+    ids, reused, key = cache.tokenize(
+        text,
+        lambda s: tokenizer.encode(s, add_special_tokens=False),
+        lambda: tokenizer.encode(text, **kwargs),
+        max_length,
+    )
+    if prefix_token_cache.MODE == "verify":
+        full = list(tokenizer.encode(text, **kwargs))
+        same = full == ids
+        if not same:
+            cache.drop(key)   # a result that differed never becomes a parent
+        # one line per served request: ids compared, ids reused (0 = a miss: a full encode compared with itself),
+        # the result. A window proves N of N identical, and its hits, from these lines.
+        logger.info("%s=verify: %d ids compared, %d reused (%s): %s", prefix_token_cache.KNOB, len(full), reused,
+                    "hit" if reused else "miss", "identical" if same else "DIFFERENT (the full tokenization is used)")
+        ids = full
+    s = cache.stats
+    if (s["hits"] + s["misses"]) % prefix_token_cache.SUMMARY_EVERY == 0:
+        logger.info("%s", cache.summary())
+    return ids
+
+def _is_prompt_1214(text) -> bool:
+    """VLLM_V41_ENCODING_1214: True for an intact 1214 prompt (tokenizers/deepseek_v41.py). Never True with the
+    switch off: nothing makes a Prompt1214 then."""
+    from vllm.tokenizers.deepseek_v41 import ENCODING_1214, Prompt1214
+
+    return ENCODING_1214 and isinstance(text, Prompt1214)
+
+
+def _encode_1214(tokenizer, text, kwargs) -> list[int]:
+    """The ids of an intact 1214 prompt: through the 1214 prefix token cache (renderers/span_token_cache.py) when
+    VLLM_V41_PREFIX_TOKEN_CACHE serves the call, else tokenizer.encode of the intact prompt (span-aware). Blocking:
+    run it in the renderer's executor. Never the batched tokenizer call, which cannot carry the spans."""
+    max_length = prefix_token_cache.served_max_length(kwargs) if prefix_token_cache.MODE != "0" else False
+    if max_length is False:
+        return list(tokenizer.encode(text, **kwargs))
+    cache = span_token_cache.cache_for(tokenizer)
+    ids, reused, key = cache.tokenize(text, lambda: tokenizer.encode(text, **kwargs), max_length)
+    if prefix_token_cache.MODE == "verify":
+        full = list(tokenizer.encode(text, **kwargs))
+        same = full == ids
+        if not same:
+            cache.drop(key)
+        logger.info("%s=verify (1214 spans): %d ids compared, %d reused (%s): %s", prefix_token_cache.KNOB,
+                    len(full), reused, "hit" if reused else "miss",
+                    "identical" if same else "DIFFERENT (the full tokenization is used)")
+        ids = full
+    st = cache.stats
+    if (st["hits"] + st["misses"]) % prefix_token_cache.SUMMARY_EVERY == 0:
+        logger.info("%s", cache.summary())
+    return ids
 
 
 class BaseRenderer(ABC, Generic[_T]):
@@ -404,10 +469,12 @@ class BaseRenderer(ABC, Generic[_T]):
         params: TokenizeParams,
     ) -> TokensPrompt:
         tokenizer = self.get_tokenizer()
-        prompt_token_ids = tokenizer.encode(
-            prompt["prompt"],
-            **params.get_encode_kwargs(),
-        )
+        kwargs = params.get_encode_kwargs()
+        if _is_prompt_1214(prompt["prompt"]):   # VLLM_V41_ENCODING_1214
+            ids = _encode_1214(tokenizer, prompt["prompt"], kwargs)
+            return TokensPrompt(prompt_token_ids=ids, **{**prompt, "prompt": str(prompt["prompt"])})
+        ids = _prefix_cached(tokenizer, prompt["prompt"], kwargs)
+        prompt_token_ids = ids if ids is not None else tokenizer.encode(prompt["prompt"], **kwargs)
 
         return TokensPrompt(prompt_token_ids=prompt_token_ids, **prompt)
 
@@ -416,10 +483,28 @@ class BaseRenderer(ABC, Generic[_T]):
         prompt: TextPrompt,
         params: TokenizeParams,
     ) -> TokensPrompt:
+        kwargs = params.get_encode_kwargs()
+        if _is_prompt_1214(prompt["prompt"]):   # VLLM_V41_ENCODING_1214: in the thread pool, never the microbatcher
+            tokenizer = self.get_tokenizer()
+            ids = await asyncio.get_running_loop().run_in_executor(
+                self._executor,
+                lambda: _encode_1214(tokenizer, prompt["prompt"], kwargs),
+            )
+            return TokensPrompt(prompt_token_ids=ids, **{**prompt, "prompt": str(prompt["prompt"])})
+        if prefix_token_cache.MODE != "0" and prefix_token_cache.served_max_length(kwargs) is not False:
+            # VLLM_V41_PREFIX_TOKEN_CACHE: the piece after the cached prefix is tokenized in the renderer's thread
+            # pool (the same blocking call the microbatch tokenizer makes, on fewer tokens)
+            tokenizer = self.get_tokenizer()
+            ids = await asyncio.get_running_loop().run_in_executor(
+                self._executor,
+                lambda: _prefix_cached(tokenizer, prompt["prompt"], kwargs),
+            )
+            if ids is not None:
+                return TokensPrompt(prompt_token_ids=ids, **prompt)
         tokenizer = self.get_async_tokenizer()
         prompt_token_ids = await tokenizer.encode(
             prompt["prompt"],
-            **params.get_encode_kwargs(),
+            **kwargs,
         )
 
         return TokensPrompt(prompt_token_ids=prompt_token_ids, **prompt)

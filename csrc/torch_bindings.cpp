@@ -200,12 +200,14 @@ TORCH_LIBRARY_EXPAND(TORCH_EXTENSION_NAME, ops) {
       "Tensor up) -> ()");
   ops.impl("gguf_iq3_gated_sm70_out", torch::kCUDA, &gguf_iq3_gated_sm70_out);
 #endif
+#ifdef VLLM_REGISTER_DEEPGEMM_MOE_OPS
   ops.def(
       "persistent_masked_m_silu_mul_quant(Tensor input, Tensor counts, Tensor! "
       "y_q, Tensor! y_s,"
       "bool use_ue8m0) -> ()");
   ops.impl("persistent_masked_m_silu_mul_quant", torch::kCUDA,
            &persistent_masked_m_silu_mul_quant);
+#endif
 
   ops.def("weak_ref_tensor(Tensor input) -> Tensor");
   ops.impl("weak_ref_tensor", torch::kCUDA, &weak_ref_tensor);
@@ -232,7 +234,8 @@ TORCH_LIBRARY_EXPAND(TORCH_EXTENSION_NAME, ops) {
       "int[] sizes, int[] offsets, int eos, int[] result_ptrs, "
       "int[] flag_ptrs, int cache_bytes, int idle_spin_us, "
       "bool clamp_tokens, Tensor? draft_ring, int ring_reqs, "
-      "int ring_spec) -> int");
+      "int ring_spec, int[] shard_ptrs=[], int shard_rows=0, "
+      "bool iq4_rows=True) -> int");
   ops.impl("ple_fast_lane_start", torch::kCPU, &ple_fast_lane_start);
   ops.def("ple_fast_lane_stats(int handle) -> Tensor");
   ops.impl("ple_fast_lane_stats", &ple_fast_lane_stats);
@@ -252,9 +255,11 @@ TORCH_LIBRARY_EXPAND(TORCH_EXTENSION_NAME, ops) {
   ops.impl("silu_and_mul", torch::kCUDA, &silu_and_mul);
 #endif
 
+#ifdef VLLM_REGISTER_DEEPGEMM_MOE_OPS
   ops.def(
       "silu_and_mul_quant(Tensor! result, Tensor input, Tensor scale) -> ()");
   ops.impl("silu_and_mul_quant", torch::kCUDA, &silu_and_mul_quant);
+#endif
 
   // Fused SiLU+Mul + per-block quantization
   ops.def(
@@ -758,6 +763,12 @@ TORCH_LIBRARY_EXPAND(TORCH_EXTENSION_NAME, ops) {
            vllm::sm70::with_policy(&fp8_qpn8_gemm_sm70_out));
 
   ops.def(
+      "fp8_qpn8_mma_sm75_out(Tensor(a!) out, Tensor input, Tensor codes, "
+      "Tensor group_scales, str? native_policy=None ) -> ()");
+  ops.impl("fp8_qpn8_mma_sm75_out", torch::kCUDA,
+           vllm::sm70::with_policy(&fp8_qpn8_mma_sm75_out));
+
+  ops.def(
       "fp8_qpn8_gemm_ba_split_sm70_out(Tensor(a!) qkv_out, Tensor(b!) "
       "z_out, Tensor(c!) b_out, Tensor(d!) a_out, Tensor input, Tensor codes, "
       "Tensor group_scales, Tensor ba_weight, str? native_policy=None ) -> "
@@ -891,7 +902,8 @@ TORCH_LIBRARY_EXPAND(TORCH_EXTENSION_NAME, ops) {
            vllm::sm70::with_policy(&nvfp4_qpn2_gemm_sm70_out));
 
   // Skinny QPN GEMM and grouped NVFP4/MXFP4 MoE (SM70/SM75), weights
-  // prepacked in mma.m8n8k4 fragment order.
+  // prepacked in mma.m8n8k4 fragment order; the grouped MoE also runs on
+  // mma.m16n8k8 order (SM75 and later).
   ops.def(
       "skinny_qpn_gemm_sm70(Tensor x, Tensor qcodes, Tensor qscales, "
       "float gscale, int n) -> Tensor");
@@ -901,8 +913,26 @@ TORCH_LIBRARY_EXPAND(TORCH_EXTENSION_NAME, ops) {
       "skinny_moe_qpn_sm70(Tensor x, Tensor qcodes, Tensor qscales, "
       "Tensor gscales, Tensor perm, Tensor gids, Tensor goff, int topk, "
       "Tensor(a!) y_slots, bool x_slot_major, int num_tokens, int splitk, "
-      "int nacc, int scale_mode) -> ()");
+      "int scale_mode, int fragment_order) -> ()");
   ops.impl("skinny_moe_qpn_sm70", torch::kCUDA, &skinny_moe_qpn_sm70);
+
+  // Causal prefill attention, head dim 256, over a paged fp16 KV cache on
+  // Turing's m16n8k8 tensor cores (SM75 and later).
+  ops.def(
+      "paged_prefill_attention_sm75(Tensor(a!) out, Tensor q, Tensor k_cache, "
+      "Tensor v_cache, Tensor cu_seqlens_q, Tensor seqused_k, "
+      "Tensor block_table, int max_seqlen_q, float softmax_scale, "
+      "int num_kv_splits) -> ()");
+  ops.impl("paged_prefill_attention_sm75", torch::kCUDA,
+           &paged_prefill_attention_sm75);
+
+  // Lightning-indexer prefill scores (scores, relu, head weights, head sum and
+  // key scales in one pass) on Turing's m16n8k8 tensor cores.
+  ops.def(
+      "indexer_prefill_scores_sm75(Tensor(a!) out, Tensor q, Tensor weights, "
+      "Tensor keys, Tensor key_scales) -> ()");
+  ops.impl("indexer_prefill_scores_sm75", torch::kCUDA,
+           &indexer_prefill_scores_sm75);
 
   ops.def(
       "nvfp4_qpn2_gated_sm70_out(Tensor(a!) out, Tensor input, Tensor codes, "
@@ -1154,6 +1184,12 @@ TORCH_LIBRARY_EXPAND(TORCH_EXTENSION_NAME, ops) {
       "native_policy=None ) -> int");
   ops.impl("sm70_gemm_export_cache", torch::kCUDA,
            vllm::sm70::with_policy(&sm70_gemm_export_cache));
+
+  ops.def(
+      "sm70_gemm_freeze_tuning(Tensor device_hint, str? "
+      "native_policy=None ) -> int");
+  ops.impl("sm70_gemm_freeze_tuning", torch::kCUDA,
+           vllm::sm70::with_policy(&sm70_gemm_freeze_tuning));
 
   ops.def(
       "awq_moe_build_strided_ptrs(Tensor tm_weights, Tensor tm_scales, "

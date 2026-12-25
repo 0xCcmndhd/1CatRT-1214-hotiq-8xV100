@@ -51,11 +51,19 @@ def _clear_loaded_gpu_workspaces(config=None) -> None:
             getattr(module, function_name)(*arguments)
 
 
+def _join_v41_store() -> None:
+    """VLLM_V41_STORE: join the save and writer threads (only if loaded)."""
+    module = sys.modules.get("vllm.models.deepseek_v41.store_worker")
+    if module is not None:
+        module.shutdown_all()
+
+
 def free_before_shutdown(vllm_config: VllmConfig) -> None:
     from vllm.model_executor.layers.rotary_embedding import _ROPE_DICT
     from vllm.runtime_resources import release_runtime_resources
     from vllm.v1.worker.workspace import reset_workspace_manager
 
+    _join_v41_store()
     cache_config = vllm_config.cache_config
     cache_config.num_gpu_blocks = None
 

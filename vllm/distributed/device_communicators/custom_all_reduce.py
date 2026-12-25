@@ -3,7 +3,7 @@
 
 import os
 from contextlib import contextmanager
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
 import regex as re
 import torch
@@ -16,6 +16,7 @@ from vllm.config.execution_policy import communication_policy
 from vllm.distributed.device_communicators.all_reduce_utils import (
     CUSTOM_ALL_REDUCE_MAX_SIZES,
     gpu_p2p_access_check,
+    run_p2p_access_test,
 )
 from vllm.distributed.device_communicators.collective_provider import (
     CollectiveCapabilities,
@@ -33,7 +34,11 @@ except Exception:
     # For CPUs
     custom_ar = False
 
+if TYPE_CHECKING:
+    from vllm.model_executor.kernels.v41_push_hc6 import PushHC6
+
 logger = init_logger(__name__)
+_exact_tp4_logged = False
 
 _SM70_TP8_HIERARCHICAL_ELEMENTS = frozenset((4096, 8 * 4096))
 _SM70_TP8_HIERARCHICAL_SCRATCH_BYTES = 4 * 8 * 4096 * torch.float16.itemsize
@@ -103,6 +108,23 @@ def _can_p2p(rank: int, world_size: int) -> bool:
     return True
 
 
+def _group_p2p_verified(
+    group: ProcessGroup, device_index: int, group_device_indices: list[int]
+) -> bool:
+    """Run the real CUDA IPC write test from this rank's device to every peer
+    device of the group and agree on the result within the group.
+
+    Unlike `gpu_p2p_access_check` it needs no world barrier, so ranks of other
+    pipeline stages that do not provision these collectives cannot wedge it,
+    and it tests the group's own devices rather than its rank numbers.
+    """
+    peers = [index for index in group_device_indices if index != device_index]
+    local_ok = all(run_p2p_access_test([device_index] * len(peers), peers))
+    statuses: list[bool | None] = [None] * len(group_device_indices)
+    dist.all_gather_object(statuses, local_ok, group=group)
+    return all(status is True for status in statuses)
+
+
 is_weak_contiguous = weak_contiguous
 
 
@@ -117,6 +139,9 @@ class CustomAllreduce:
         max_size=8192 * 1024,
         symm_mem_enabled=False,
         long_prefill_fusion_enabled=False,
+        verify_p2p=False,
+        *,
+        exact_tp4: bool = False,
     ) -> None:
         """
         Args:
@@ -124,6 +149,9 @@ class CustomAllreduce:
                 default process group.
             device: the device to bind the CustomAllreduce to. If None,
                 it will be bound to f"cuda:{local_rank}".
+            verify_p2p: run the real P2P access test on the group's devices
+                even when VLLM_SKIP_P2P_CHECK trusts the driver's report.
+            exact_tp4: pin the ordinary TP4 sum to one-stage rank order.
         It is the caller's responsibility to make sure each communicator
         is bind to a unique device, and all communicators in this group
         are in the same node.
@@ -133,6 +161,7 @@ class CustomAllreduce:
         self._IS_CAPTURING = False
         self.disabled = True
         self.long_prefill_output_ptrs: list[int] | None = None
+        self.push_hc6: PushHC6 | None = None
         self.sm70_tp4_push_buffer_ptrs: list[int] | None = None
         self.sm70_tp8_hierarchical_push_buffer_ptrs: list[int] | None = None
 
@@ -267,11 +296,17 @@ class CustomAllreduce:
         # this is expensive to compute at the first time
         # then we cache the result
         # On AMD GPU, p2p is always enabled between XGMI connected GPUs
-        if (
-            not tp8_hierarchical
-            and not current_platform.is_rocm()
-            and not _can_p2p(rank, world_size)
-        ):
+        if tp8_hierarchical or current_platform.is_rocm():
+            p2p_ok = True
+        elif verify_p2p:
+            p2p_ok = _group_p2p_verified(
+                self.group,
+                device.index,
+                [device_ids.index(physical) for physical in physical_device_ids],
+            )
+        else:
+            p2p_ok = _can_p2p(rank, world_size)
+        if not p2p_ok:
             logger.warning(
                 "Custom allreduce is disabled because your platform lacks "
                 "GPU P2P capability or P2P test failed. To silence this "
@@ -324,7 +359,11 @@ class CustomAllreduce:
         self.fully_connected = fully_connected
         self.tp8_hierarchical = tp8_hierarchical
         self._ptr = self._native.init_custom_ar(
-            self.meta_ptrs, self.rank_data, rank, self.fully_connected
+            self.meta_ptrs,
+            self.rank_data,
+            rank,
+            self.fully_connected,
+            exact_tp4=exact_tp4,
         )
         self._native.register_buffer(self._ptr, self.buffer_ptrs)
         if long_prefill_fusion_enabled:
@@ -343,13 +382,26 @@ class CustomAllreduce:
             and device_capability.minor == 0
         ):
             push_buffer_size = self._native.sm70_tp4_push_allreduce_buffer_size()
+            reserved = push_buffer_size
+            if envs.VLLM_V41_PUSH_HC6:
+                from vllm.model_executor.kernels import v41_push_hc6
+
+                if exact_tp4:
+                    raise ValueError("PUSH_HC6 requires the ordinary four-card push")
+                reserved += v41_push_hc6.EXTRA_BYTES
             self.sm70_tp4_push_buffer_ptrs = self.create_shared_buffer(
-                push_buffer_size,
+                reserved,
                 group=group,
             )
             self._native.register_sm70_tp4_push_allreduce_buffer(
                 self._ptr, self.sm70_tp4_push_buffer_ptrs
             )
+            if envs.VLLM_V41_PUSH_HC6:
+                with torch.cuda.device(self.device):
+                    self.push_hc6 = v41_push_hc6.PushHC6(
+                        rank, self.sm70_tp4_push_buffer_ptrs, push_buffer_size
+                    )
+                dist.barrier(group=group)
             mtp5_status = (
                 "enabled"
                 if self._policy.native.registry_bool(
@@ -450,8 +502,12 @@ class CustomAllreduce:
         return not self.disabled and self.capabilities.reduce(inp)
 
     def all_reduce(
-        self, inp: torch.Tensor, *, out: torch.Tensor = None, registered: bool = False
-    ):
+        self,
+        inp: torch.Tensor,
+        *,
+        out: torch.Tensor | None = None,
+        registered: bool = False,
+    ) -> torch.Tensor:
         """Performs an out-of-place all reduce.
 
         If registered is True, this assumes inp's pointer is already
@@ -466,6 +522,46 @@ class CustomAllreduce:
             self._native.all_reduce(
                 self._ptr, inp, out, self.buffer_ptrs[self.rank], self.max_size
             )
+        return out
+
+    def exact_tp4_all_reduce(self, inp: torch.Tensor) -> torch.Tensor:
+        """Use the canonical native sum on every pack, including short tails."""
+        global _exact_tp4_logged
+        if not inp.is_contiguous():
+            raise ValueError("VLLM_V41_TP_EXACT_SUM requires a contiguous input.")
+        if inp.dtype not in (torch.float16, torch.float32):
+            raise ValueError("VLLM_V41_TP_EXACT_SUM requires FP16 or FP32 input.")
+        element_bytes = inp.element_size()
+        tile_bytes = min(self.dispatch_max_size, self.max_size) // 32 * 32
+        if tile_bytes == 0:
+            raise RuntimeError("TP4 exact sum has no aligned custom AR workspace.")
+        tile_elements = tile_bytes // element_bytes
+        pack_elements = 16 // element_bytes
+        registered = self._IS_CAPTURING and torch.cuda.is_current_stream_capturing()
+        out = torch.empty_like(inp)
+        source = inp.view(-1)
+        result = out.view(-1)
+        for offset in range(0, source.numel(), tile_elements):
+            tile = source[offset : offset + tile_elements]
+            destination = result[offset : offset + tile_elements]
+            padding = -tile.numel() % pack_elements
+            if padding:
+                padded = torch.nn.functional.pad(tile, (0, padding))
+                reduced = self.all_reduce(padded, registered=registered)
+                destination.copy_(reduced[: tile.numel()])
+                continue
+            # Eager input is copied to aligned IPC staging by the native op.
+            # A captured, registered slice is loaded directly by that op.
+            if registered and tile.data_ptr() % 32:
+                tile = tile.clone()
+            self.all_reduce(tile, out=destination, registered=registered)
+        if not _exact_tp4_logged and source.numel():
+            logger.info(
+                "VLLM_V41_TP_EXACT_SUM=1 first exact sum tile_bytes=%d input_bytes=%d",
+                tile_bytes,
+                source.numel() * element_bytes,
+            )
+            _exact_tp4_logged = True
         return out
 
     def all_reduce_sum2(
@@ -971,6 +1067,7 @@ class CustomAllreduce:
                 )
                 self.long_prefill_output_ptrs = None
             if self.sm70_tp4_push_buffer_ptrs is not None:
+                self.push_hc6 = None
                 self.free_shared_buffer(self.sm70_tp4_push_buffer_ptrs, rank=self.rank)
                 self.sm70_tp4_push_buffer_ptrs = None
             if self.sm70_tp8_hierarchical_push_buffer_ptrs is not None:

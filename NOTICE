@@ -1,0 +1,24 @@
+1CatRT-1214-hotiq-8xV100
+Copyright (c) 2026 0xCcmndhd
+
+This repository is an independent fork of 1CatRT's V1 engine. The engine tree and
+the upstream kits keep their own licences and notices; the files under hotiq-1214/
+are ours and are offered under the MIT + NO CLAUDE License (MITNC-1.0), see
+hotiq-1214/LICENSE.
+
+Engine and upstream material
+- 1CatRT V1 (1Cat-vLLM) at commit 899e9ed331 — Apache-2.0, Copyright contributors
+  to the vLLM project and 1CatAI and contributors. Full text: LICENSE.
+- Volta sPLIt (ProprietaryLegal/Volta-sPLIt-DeepSeek-V4.1-Flash-1017-8xV100-SXM2-PP2xTP4)
+  — Apache-2.0, Copyright 2026 Proprietary Legal Intelligence LLC.
+- Volta Max uPLIft (ProprietaryLegal/Volta-Max-uPLIft-FP4-DeepSeek-V4.1-Flash-1017-NVFP4-8xV100-SXM2-PP2xTP4)
+  — Apache-2.0, Copyright 2026 Proprietary Legal Intelligence LLC.
+- AmPLIfy kit PP3KIT23-over-cut (ProprietaryLegal/Volta-12X-AmPLIfy-DeepSeek-V4.1-Flash-1214-NVFP4-12xV100-SXM2-PP3xTP4)
+  — Apache-2.0, Copyright 2026 Proprietary Legal Intelligence LLC; bundles
+  v100-skinny (MIT).
+
+Model material (not in this repository)
+- DeepSeek-V4.1-Flash-1214 weights and config — MIT, Copyright DeepSeek.
+- ISTA-DASLab GSQ-RCO GGUF — MIT.
+- nokeep labs Unbound overlay — Apache-2.0 (overlay) + MIT (Dual-RTN code).
+- unsloth importance matrix — see its repository.

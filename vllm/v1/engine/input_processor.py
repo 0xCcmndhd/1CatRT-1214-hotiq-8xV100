@@ -91,6 +91,8 @@ class InputProcessor:
             ]
             if not supported_generation_tasks:
                 raise ValueError("This model does not support generation")
+            # VLLM_V41_MULTI_SEQ serves structured output too: the scheduler
+            # admits such a request EXCLUSIVE (v41_multi_seq.Admission, K4d).
 
             params.verify(
                 self.model_config,
@@ -98,6 +100,13 @@ class InputProcessor:
                 self.structured_outputs_config,
                 self.tokenizer,
             )
+            if params.extra_args and (
+                "v41_store_pin" in params.extra_args or "v41_store_read" in params.extra_args
+            ):
+                # Item 5: v41_store_pin / v41_store_read (refused with the store off).
+                from vllm.v1.core.sched.v41_multi_seq import store_request
+
+                store_request(params.extra_args)
 
             if params.thinking_token_budget is not None:
                 if (

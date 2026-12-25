@@ -33,9 +33,26 @@ class NativeCollectiveBindings:
     def __getattr__(self, name):
         return getattr(self.namespace, name)
 
-    def init_custom_ar(self, pointers, rank_data, rank, fully_connected):
+    def init_custom_ar(
+        self,
+        pointers: list[int],
+        rank_data: torch.Tensor,
+        rank: int,
+        fully_connected: bool,
+        *,
+        exact_tp4: bool = False,
+    ) -> int:
+        values = list(self.policy.values)
+        if exact_tp4:
+            field = "custom_allreduce_algo"
+            if self.policy.raw(field) not in (None, "1stage", "oneshot"):
+                raise ValueError(
+                    "VLLM_V41_TP_EXACT_SUM=1 requires one-stage "
+                    "VLLM_CUSTOM_ALLREDUCE_ALGO for TP4."
+                )
+            values[tuple(self.policy.aliases).index(field)] = "1stage"
         return self.namespace.init_custom_ar_configured(
-            pointers, rank_data, rank, fully_connected, list(self.policy.values)
+            pointers, rank_data, rank, fully_connected, values
         )
 
     def call_optional_tail(self, op_name, argument_name, args):

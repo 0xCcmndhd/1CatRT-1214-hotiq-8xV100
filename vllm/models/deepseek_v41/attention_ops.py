@@ -2,10 +2,13 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 """FP16 paged latent caches and bounded sparse attention for local TP4."""
 
+import contextlib
+
 import torch
 
 import vllm.envs as envs
 from vllm.models.deepseek_v4.common.ops.sparse_prefill_bmm import attend_gathered_keys
+from vllm.models.deepseek_v41 import prefill_fused_attn as _prefill_fused
 from vllm.triton_utils import tl, triton
 
 
@@ -130,6 +133,86 @@ _FUSED_TOPK = envs.VLLM_V41_INDEX_TOPK == "1"
 
 _INDEX_TILE_BYTES = int(envs.VLLM_V41_INDEX_TILE_MB) << 20
 
+# L4 (KFUS1 report §25): with this knob on, select_compressed_positions hands
+# off to _select_compressed_positions_overlap, where the TP reduction and
+# top-k of score tile i run on a side stream while the main stream scores
+# tile i + 1. Same kernels on the same inputs, and every rank issues the same
+# collectives in the same order. Off by default (V41PKG maps
+# VLLM_V41_INDEX_OVERLAP here); off, none of the code below runs.
+_INDEX_OVERLAP = envs.VLLM_V41_INDEX_OVERLAP == "1"
+_INDEX_SIDE: dict = {}
+
+# indexer1103: VLLM_V41_INDEX_FUSE (index_fuse.py). None = off: the prefill
+# branch of select_packed_positions is unchanged and nothing below runs. The
+# import sits here, not in the import block, so the kit patch also applies on
+# top of other import edits to this block.
+from vllm.models.deepseek_v41 import index_fuse  # noqa: E402
+
+_INDEX_FUSE = index_fuse.from_env()
+if _INDEX_FUSE is not None and not _FUSED_TOPK:
+    raise ValueError("VLLM_V41_INDEX_FUSE needs VLLM_V41_INDEX_TOPK=1")
+
+
+def _index_overlap(q, tile):
+    return (
+        _INDEX_OVERLAP
+        and q.is_cuda
+        and q.shape[0] > tile
+        and not torch.cuda.is_current_stream_capturing()
+    )
+
+
+def _index_side_stream(device):
+    stream = _INDEX_SIDE.get(device)
+    if stream is None:
+        stream = _INDEX_SIDE[device] = torch.cuda.Stream(device=device)
+    return stream
+
+
+@contextlib.contextmanager
+def _on_side_stream(head):
+    """Fork: the side stream waits for everything queued so far on the main
+    stream, and the allocator keeps ``head`` (allocated on the main stream)
+    until the side stream's work on it is done."""
+    side = _index_side_stream(head.device)
+    side.wait_stream(torch.cuda.current_stream())
+    head.record_stream(side)
+    with torch.cuda.stream(side):
+        yield
+
+
+def _join_side_stream(device):
+    torch.cuda.current_stream().wait_stream(_index_side_stream(device))
+
+
+def _index_tile_topk(
+    head, all_reduce, result, column, positions, valid_tokens, first, last, ratio, top_k
+):
+    """TP-reduce one tile's head sums and write its top-k rows of ``result``
+    (the tail of select_compressed_positions' tile loop)."""
+    width = result.shape[1]
+    scores = all_reduce(head)
+    if _FUSED_TOPK and width == top_k and scores.dtype == torch.float16:
+        from vllm.models.deepseek_v41.index_topk import index_topk
+
+        index_topk(
+            result[first:last],
+            scores.contiguous(),
+            positions[first:last],
+            valid_tokens[first:last],
+            ratio,
+            top_k,
+        )
+        return
+    length = ((positions[first:last] + 1) // ratio)[:, None]
+    scores.masked_fill_(
+        (column >= length) | ~valid_tokens[first:last, None], float("-inf")
+    )
+    indices = scores.topk(width, dim=-1, sorted=False).indices.sort(dim=-1).values
+    indices = torch.where(indices < length, indices, -1)
+    indices = torch.where(valid_tokens[first:last, None], indices, -1)
+    result[first:last].copy_(indices)
+
 
 def select_compressed_positions(
     q, weights, keys, positions, valid_tokens, ratio, all_reduce, *, top_k=512
@@ -140,6 +223,10 @@ def select_compressed_positions(
     ReLU/weight and head-sum boundaries are retained before the TP reduction.
     No full [prefill, heads, context] tensor is materialized.
     """
+    if _INDEX_OVERLAP:
+        return _select_compressed_positions_overlap(
+            q, weights, keys, positions, valid_tokens, ratio, all_reduce, top_k=top_k
+        )
     if (
         q.dtype != torch.float16
         or q.shape[2] != 128
@@ -183,6 +270,54 @@ def select_compressed_positions(
         indices = torch.where(indices < length, indices, -1)
         indices = torch.where(valid_tokens[first:last, None], indices, -1)
         result[first:last].copy_(indices)
+    return result
+
+
+def _select_compressed_positions_overlap(
+    q, weights, keys, positions, valid_tokens, ratio, all_reduce, *, top_k=512
+):
+    """select_compressed_positions with L4: the same score tiles, and tile i's
+    TP reduction and top-k (_index_tile_topk) run on a side stream while the
+    main stream scores tile i + 1. For CPU tensors, a single tile and under
+    stream capture it all stays on the current stream."""
+    if (
+        q.dtype != torch.float16
+        or q.shape[2] != 128
+        or weights.shape != q.shape[:2]
+        or weights.dtype != torch.float16
+        or keys.shape[1] != 128
+    ):
+        raise ValueError("V4.1 indexer requires FP16 queries, keys and weights")
+    width = min(top_k, keys.shape[0])
+    result = torch.empty(q.shape[0], width, device=q.device, dtype=torch.int32)
+    column = torch.arange(keys.shape[0], device=q.device)[None]
+    budget = _INDEX_TILE_BYTES // max(1, q.shape[1] * keys.shape[0] * 2)
+    tile = max(32, min(1024, budget // 32 * 32))
+    overlap = _index_overlap(q, tile)
+    for first in range(0, q.shape[0], tile):
+        last = min(first + tile, q.shape[0])
+        heads = q.shape[1]
+        scores = torch.mm(q[first:last].reshape(-1, 128), keys.T).view(
+            last - first, heads, -1
+        )
+        scores.relu_().mul_(weights[first:last, :, None])
+        head = scores.sum(1)
+        del scores  # the [tile, heads, N] buffer is freed on the main stream
+        with _on_side_stream(head) if overlap else contextlib.nullcontext():
+            _index_tile_topk(
+                head,
+                all_reduce,
+                result,
+                column,
+                positions,
+                valid_tokens,
+                first,
+                last,
+                ratio,
+                top_k,
+            )
+    if overlap:
+        _join_side_stream(q.device)
     return result
 
 
@@ -232,6 +367,11 @@ def _gather_attention(
 
 
 WINDOW_RING = 256  # positions per layer ring; > window + 6 draft rows
+
+# VLLM_V41_KEYS_SHARE (KCAMP1106 S6 N3): decode keys shared within an indexer group.
+from vllm.models.deepseek_v41 import keys_share as _keys_share  # noqa: E402
+
+_KEYS_SHARE = _keys_share.ENABLED
 
 
 @triton.jit
@@ -757,6 +897,31 @@ def unpack_index_keys(keys, positions, out=None):
 
 
 _DECODE_BLOCKS = int(envs.VLLM_V41_INDEX_DECODE_BLOCKS)
+from os import getenv as _v41idx_getenv  # noqa: E402
+
+# VLLM_V41_INDEX_TILED=1: decode index scores from v41idx.so (bitwise).
+_INDEX_TILED = _v41idx_getenv("VLLM_V41_INDEX_TILED", "0") not in ("", "0")
+if _INDEX_TILED:
+    from vllm.models.deepseek_v41 import index_tiled
+elif _v41idx_getenv("VLLM_V41_INDEX_TC", "0") not in ("", "0"):
+    # index_tiled.py is where VLLM_V41_INDEX_TC lives; with the tiled scorer off it is never imported and the
+    # switch would do nothing without a word.
+    raise ValueError("VLLM_V41_INDEX_TC needs VLLM_V41_INDEX_TILED=1")
+
+
+_SCORE_PUSH6 = envs.VLLM_V41_SCORE_PUSH6
+if _SCORE_PUSH6:
+    if not (
+        _INDEX_TILED and index_tiled._TC and envs.VLLM_V41_SCORE6
+        and envs.VLLM_V41_INDEX_REDUCE == "1"
+    ):
+        raise ValueError(
+            "VLLM_V41_SCORE_PUSH6 requires INDEX_TILED, INDEX_TC, SCORE6 "
+            "and INDEX_REDUCE"
+        )
+    from vllm.model_executor.kernels import v41decode
+
+    v41decode.load()
 
 
 _CUDA_INDEX = {}
@@ -777,19 +942,72 @@ def _cuda_index_scores():
     return _CUDA_INDEX["ok"]
 
 
+def _index_reduce_live(bank, partial, positions, ratio, width):
+    """TOK1103: sum the four ranks' partial scores over the live columns only.
+
+    v41k index_reduce_live reads every rank's bank over CUDA IPC (per-CTA
+    epoch flags, release/acquire at system scope) and adds columns
+    [0, (positions[-1] + 1) // ratio) in rank order 0..3 in FP32, rounding
+    once: the custom all-reduce 1-stage numerics, the same on every rank.
+    Columns past the live end are not written; index_topk never reads them.
+    """
+    out = torch.empty_like(partial)
+    torch.ops.v41k.index_reduce_live(
+        out, *bank.pointers, bank.rank, bank.epochs, positions.long(), ratio, width
+    )
+    return out[:, :width]
+
+
 def select_packed_positions(
-    q, weights, keys, positions, valid_tokens, ratio, all_reduce, *, top_k=512
+    q,
+    weights,
+    keys,
+    positions,
+    valid_tokens,
+    ratio,
+    all_reduce,
+    *,
+    top_k=512,
+    bank=None,
 ):
-    """select_compressed_positions over packed, position-addressed index keys."""
+    """select_compressed_positions over packed, position-addressed index keys.
+
+    bank: the store's V41IndexBank (VLLM_V41_INDEX_REDUCE=1) or None. With a
+    bank, decode scores are written into this rank's bank slot and reduced
+    over the live prefix by _index_reduce_live instead of all_reduce.
+    """
     from vllm.models.deepseek_v41.index_topk import index_topk
 
     tokens, heads = q.shape[0], q.shape[1]
     if tokens * heads <= 64:
         # Decode: bounded fused scores over the live keys only (graph-safe).
-        scores = torch.empty(
-            tokens, keys.shape[0], dtype=torch.float16, device=q.device
+        live = (
+            bank is not None
+            and tokens <= bank.partial.shape[0]
+            and keys.shape[0] <= bank.width
+            and _cuda_index_scores()
         )
-        if _cuda_index_scores():
+        if live:
+            # index_scores_decode uses out.size(1) as the row stride.
+            scores = bank.partial[:tokens]
+        else:
+            scores = torch.empty(
+                tokens, keys.shape[0], dtype=torch.float16, device=q.device
+            )
+        push = _SCORE_PUSH6 and live and tokens == 6 and heads == 8
+        if push:
+            scores = index_tiled.push6(bank, q, weights, keys, positions, ratio)
+        elif _INDEX_TILED:
+            index_tiled.scores(
+                scores,
+                q.reshape(-1, 128).contiguous(),
+                weights.reshape(-1).contiguous(),
+                keys,
+                positions.long(),
+                heads,
+                ratio,
+            )
+        elif _cuda_index_scores():
             # Volta: Triton dots fall back to FMA; the CUDA kernel is bounded too.
             torch.ops.v41k.index_scores_decode(
                 scores,
@@ -820,7 +1038,11 @@ def select_packed_positions(
                 BLOCKS=_DECODE_BLOCKS,
                 num_warps=4,
             )
-        scores = all_reduce(scores)
+        if not push:
+            if live:
+                scores = _index_reduce_live(bank, scores, positions, ratio, keys.shape[0])
+            else:
+                scores = all_reduce(scores)
         result = torch.empty(tokens, top_k, dtype=torch.int32, device=q.device)
         if keys.shape[0] > 16384:
             from vllm.models.deepseek_v41.index_topk import index_topk_parallel
@@ -830,14 +1052,87 @@ def select_packed_positions(
             index_topk(result, scores, positions, valid_tokens, ratio, top_k)
         return result
     # Prefill: unpack the live keys once, then the reference cuBLAS path.
+    if _INDEX_TILED and index_tiled._TC:
+        # VLLM_V41_INDEX_TC: a prompt step is where Python runs; read the decode scorer's counters here.
+        index_tiled.tc_report()
     end = int(positions[-1].item() + 1) // ratio
     # At least top_k rows: a fixed result width (no per-length recompiles).
     fp16 = torch.empty(max(end, top_k), 128, dtype=torch.float16, device=q.device)
     _unpack_index_keys[(triton.cdiv(fp16.shape[0], 64),)](
         keys, positions, fp16, fp16.shape[0], positions.numel(), RATIO=ratio, BN=64
     )
+    if _INDEX_FUSE is not None:
+        return _select_fused(
+            q, weights, fp16, end, positions, valid_tokens, ratio, all_reduce, top_k
+        )
     return select_compressed_positions(
         q, weights, fp16, positions, valid_tokens, ratio, all_reduce, top_k=top_k
+    )
+
+
+_SCORE_PREFILL = envs.VLLM_V41_SCORE_PREFILL
+_SCORE_PAIRS = envs.VLLM_V41_SCORE_PAIRS
+
+
+def _score_prefill(
+    out: torch.Tensor,
+    q: torch.Tensor,
+    weights: torch.Tensor,
+    keys: torch.Tensor,
+    live: int,
+) -> None:
+    """Compute the same partial before the existing tile reductions."""
+    if _INDEX_FUSE is None:
+        raise RuntimeError("prefill scorer requires VLLM_V41_INDEX_FUSE")
+    rows, width = out.shape
+    pairs = _SCORE_PAIRS and width % 2 == 0
+    if (
+        (pairs or _SCORE_PREFILL)
+        and _INDEX_FUSE.name == "ilp4"
+        and 64 <= rows <= 1024
+        and rows % 8 == 0
+        # Only wider score blocks cleared the full-clock comparison.
+        and 65536 <= width <= 262144
+        and out.numel() <= (32 << 20)
+        and out.is_contiguous()
+    ):
+        from vllm.model_executor.kernels import v41k23
+
+        v41k23.load()
+        if pairs:
+            torch.ops.v41k23.score_pairs(out, q, weights, keys, live)
+        else:
+            torch.ops.v41k23.score_prefill(out, q, weights, keys, live)
+        return
+    _INDEX_FUSE.scorer(out, q, weights, keys, live)
+
+
+def _select_fused(
+    q, weights, keys, live, positions, valid_tokens, ratio, all_reduce, top_k
+):
+    """indexer1103 prefill: index_fuse.select with today's all-reduce tile."""
+    from vllm.models.deepseek_v41.index_topk import index_topk
+
+    if torch.cuda.is_current_stream_capturing():
+        raise RuntimeError("VLLM_V41_INDEX_FUSE is an eager prefill path")
+    tile = index_fuse.today_tile(_INDEX_TILE_BYTES, q.shape[1], keys.shape[0])
+    overlap = _index_overlap(q, tile)
+    return index_fuse.select(
+        q,
+        weights,
+        keys,
+        live,
+        positions,
+        valid_tokens,
+        ratio,
+        all_reduce,
+        top_k=top_k,
+        tile=tile,
+        budget=_INDEX_FUSE.budget,
+        scorer=_score_prefill if (_SCORE_PREFILL or _SCORE_PAIRS) else _INDEX_FUSE.scorer,
+        index_topk=index_topk,
+        side=_on_side_stream if overlap else None,
+        join=(lambda: _join_side_stream(q.device)) if overlap else None,
     )
 
 
@@ -894,6 +1189,32 @@ def _gather_attention_packed(
 
 _ATTN_FUSED = envs.VLLM_V41_ATTN_FUSED == "1"
 
+# VLLM_V41_ATTN_CHAIN (KCAMP1106 K2 install): decode QK / PV as cuBLAS's own HMMA chain, same bytes (k2attn.so).
+_ATTN_CHAIN_VALUE = __import__("os").environ.get("VLLM_V41_ATTN_CHAIN", "0")
+if _ATTN_CHAIN_VALUE not in ("0", "1"):
+    raise ValueError("VLLM_V41_ATTN_CHAIN requires 0 or 1")
+_ATTN_CHAIN = _ATTN_CHAIN_VALUE == "1"
+_ATTN_CHAIN_LOGGED = []
+_QK6 = envs.VLLM_V41_ATTN_QK6
+_PV_DECODE = envs.VLLM_V41_ATTN_PV_DECODE
+_TILE_KV6 = envs.VLLM_V41_TILE_KV6
+if _TILE_KV6:
+    if not (
+        _ATTN_FUSED and _ATTN_CHAIN and _QK6 and _PV_DECODE
+        and envs.VLLM_V41_ATTN_HOT_DECODE
+    ):
+        raise ValueError(
+            "VLLM_V41_TILE_KV6 requires direct packed attention with "
+            "ATTN_FUSED, ATTN_CHAIN, ATTN_QK6, ATTN_PV_DECODE and ATTN_HOT_DECODE"
+        )
+    from vllm.logger import init_logger
+    from vllm.model_executor.kernels import v41decode
+
+    _tile_logger = init_logger(__name__)
+    v41decode.load()
+if _ATTN_CHAIN:
+    torch.ops.load_library(__import__("os").path.join(__import__("os").path.dirname(__file__), "k2attn.so"))
+
 
 @triton.jit
 def _sink_softmax(
@@ -922,11 +1243,14 @@ def _sink_softmax(
     tl.store(probs + row * WIDTH + col, p.to(tl.float16), mask=inside)
 
 
-def _attend_fused(q, keys, unused, scale, attn_sink, output, scores):
-    """attend_gathered_keys for gathers that already zero unused keys."""
+def _attention_probs(
+    scores: torch.Tensor,
+    unused: torch.Tensor,
+    attn_sink: torch.Tensor,
+    scale: float,
+) -> torch.Tensor:
     n, heads, width = scores.shape
-    torch.bmm(q, keys.transpose(1, 2), out=scores, out_dtype=torch.float32)
-    probs = torch.empty(n, heads, width, dtype=torch.float16, device=q.device)
+    probs = torch.empty(n, heads, width, dtype=torch.float16, device=scores.device)
     _sink_softmax[(n * heads,)](
         scores,
         unused,
@@ -938,7 +1262,67 @@ def _attend_fused(q, keys, unused, scale, attn_sink, output, scores):
         BLOCK=triton.next_power_of_2(width),
         num_warps=4,
     )
-    torch.bmm(probs, keys, out=output)
+    return probs
+
+
+def _attend_tiled6(
+    q: torch.Tensor,
+    ring: torch.Tensor,
+    values: torch.Tensor,
+    positions: torch.Tensor,
+    valid_tokens: torch.Tensor,
+    selected: torch.Tensor,
+    hot: torch.Tensor,
+    keys: torch.Tensor,
+    unused: torch.Tensor,
+    grid: int,
+    ratio: int,
+    sink: torch.Tensor,
+    result: torch.Tensor,
+) -> None:
+    # Layout belongs to the share generation. Exactly eight 16-key tiles
+    # are the window. A partial gather does not touch the remaining 32.
+    keys = keys.view(6, 40, 32, 16, 16)
+    scores = torch.empty((6, 16, 640), dtype=torch.float32, device=q.device)
+    torch.ops.v41decode.tile_keys(
+        ring, values, positions, valid_tokens, selected, hot, keys, unused, ratio, grid
+    )
+    torch.ops.v41decode.qk6(q, keys, scores)
+    probs = _attention_probs(scores, unused, sink, 512**-0.5)
+    torch.ops.v41decode.pv6(probs, keys, result)
+    if torch.cuda.is_current_stream_capturing():
+        _tile_logger.info_once("V4.1 graph captured TILE_KV6", scope="process")
+
+
+def _attend_fused(q, keys, unused, scale, attn_sink, output, scores):
+    """attend_gathered_keys for gathers that already zero unused keys."""
+    n, heads, width = scores.shape
+    _attn_chain = _ATTN_CHAIN and 2 <= n <= 8 and heads == 16 and width == 640
+    if _attn_chain:
+        if not _ATTN_CHAIN_LOGGED:
+            _ATTN_CHAIN_LOGGED.append(1)
+            from vllm.logger import init_logger
+
+            init_logger(__name__).info("V4.1 attention chain: enabled exact HMMA order (n 2..8, width 640, k2attn cfg 1014)")
+        if _QK6 and n == 6:
+            from vllm.model_executor.kernels import v41k23
+
+            v41k23.load()
+            torch.ops.v41k23.qk6(q, keys, scores)
+        else:
+            torch.ops.k2attn.qk(q, keys, scores, 1014, 0)
+    else:
+        torch.bmm(q, keys.transpose(1, 2), out=scores, out_dtype=torch.float32)
+    probs = _attention_probs(scores, unused, attn_sink, scale)
+    if _attn_chain and _PV_DECODE and n <= 6:
+        from vllm.model_executor.kernels import v41k23
+
+        v41k23.load()
+        torch.ops.v41k23.pv_decode(probs, keys, output)
+    elif _attn_chain:
+        torch.ops.k2attn.pv(probs, keys, output, 1014, 0)
+    else:
+        torch.bmm(probs, keys, out=output)
 
 
 def attend_paged_latents(
@@ -987,6 +1371,21 @@ def attend_paged_latents(
     else:
         count = topk.shape[1] if compressed else 0
     width = window + count
+    if _prefill_fused.applies(q, ring, compressed, packed):
+        # VLLM_V41_PREFILL_FUSED_ATTN (prefill_fused_attn.py): one kernel per layer.
+        return _prefill_fused.attend(
+            q,
+            positions,
+            valid_tokens,
+            attn_sink,
+            window_ring=window_ring,
+            window_values=window_values,
+            ring_rows=WINDOW_RING,
+            window=window,
+            ratio=ratio,
+            topk=topk,
+            packed=packed,
+        )
     if (
         packed is None
         and _FUSED_SPARSE
@@ -1011,6 +1410,30 @@ def attend_paged_latents(
             window_values,
         )
     result = torch.empty_like(q)
+    if (
+        _TILE_KV6
+        and q.shape == (6, 16, 512)
+        and tokens_per_pass >= 6
+        and ring
+        and window == 128
+        and count == 512
+        and packed is not None
+        and packed[0].direct_decode
+    ):
+        store, source = packed
+        if _KEYS_SHARE:
+            keys, unused, grid = _keys_share.plan(
+                store, topk, 6, width, window, layout=_keys_share.Layout.TILE16
+            )
+        else:
+            keys = q.new_empty((6, width, 512))
+            unused = torch.empty((6, width), dtype=torch.bool, device=q.device)
+            grid = width
+        _attend_tiled6(
+            q, window_ring, window_values, positions, valid_tokens, topk,
+            store.hot[source], keys, unused, grid, ratio, attn_sink, result,
+        )
+        return result
     for first in range(0, q.shape[0], tokens_per_pass):
         last = min(first + tokens_per_pass, q.shape[0])
         n, heads = last - first, q.shape[1]
@@ -1019,26 +1442,42 @@ def attend_paged_latents(
         if packed is not None:
             store, source = packed
             decode = q.shape[0] <= 8
-            _gather_attention_packed[(n, width)](
-                window_ring,
-                window_values,
-                positions,
-                store.selected[first:last] if decode else store.selected,
-                store.hot[source],
-                store.staging if store.staging is not None else store.hot[source],
-                positions[first:last],
-                valid_tokens[first:last],
-                topk[first:last],
-                keys,
-                unused,
-                store.hot_rows[source],
-                positions.numel(),
-                RATIO=ratio,
-                WINDOW=window,
-                TOPK=count,
-                RING=WINDOW_RING,
-                SELECTED=decode,
-            )
+            keys_grid = width
+            if _KEYS_SHARE and decode:
+                # VLLM_V41_KEYS_SHARE (S6 N3): the group's compressed keys are
+                # already in the store's buffer; gather the window keys only.
+                keys, unused, keys_grid = _keys_share.plan(store, topk, n, width, window)
+            if decode and store.direct_decode:
+                if window != 128 or count != 512 or not ring:
+                    raise ValueError("Direct decode requires the 128+512 resident packed layout")
+                from vllm.model_executor.kernels import v41k23
+
+                v41k23.load()
+                torch.ops.v41k23.gather_hot(
+                    window_ring, window_values, positions, valid_tokens, topk,
+                    store.hot[source], keys, unused, ratio, first, keys_grid,
+                )
+            else:
+                _gather_attention_packed[(n, keys_grid)](
+                    window_ring,
+                    window_values,
+                    positions,
+                    store.selected[first:last] if decode else store.selected,
+                    store.hot[source],
+                    store.staging if store.staging is not None else store.hot[source],
+                    positions[first:last],
+                    valid_tokens[first:last],
+                    topk[first:last],
+                    keys,
+                    unused,
+                    store.hot_rows[source],
+                    positions.numel(),
+                    RATIO=ratio,
+                    WINDOW=window,
+                    TOPK=count,
+                    RING=WINDOW_RING,
+                    SELECTED=decode,
+                )
         elif ring:
             _gather_attention_ring[(n, width)](
                 window_ring,
@@ -1089,8 +1528,9 @@ def attend_paged_latents(
                 scores,
             )
             continue
-        logits = torch.empty(n, heads, width + 1, dtype=torch.float32, device=q.device)
-        probabilities = torch.empty_like(logits)
+        # attend_gathered_keys expects zeros in the unused slots, which this
+        # gather leaves as read.
+        keys.masked_fill_(unused[:, :, None], 0)
         attend_gathered_keys(
             q[first:last],
             keys,
@@ -1099,8 +1539,7 @@ def attend_paged_latents(
             attn_sink,
             result[first:last],
             scores,
-            logits,
-            probabilities,
+            torch.empty(n, heads, width, dtype=keys.dtype, device=q.device),
         )
     return result
 
@@ -1199,11 +1638,10 @@ def attend_draft_latents(q, kv, positions, valid, cache, table, sink, block_size
     )
     scores = torch.empty(n, heads, width, dtype=torch.float32, device=q.device)
     result = torch.empty_like(q)
+    keys.masked_fill_(unused[:, :, None], 0)
     if _ATTN_FUSED:
-        keys.masked_fill_(unused[:, :, None], 0)
         _attend_fused(q, keys, unused, 512**-0.5, sink, result, scores)
         return result
-    logits = torch.empty(n, heads, width + 1, dtype=torch.float32, device=q.device)
     attend_gathered_keys(
         q,
         keys,
@@ -1212,7 +1650,6 @@ def attend_draft_latents(q, kv, positions, valid, cache, table, sink, block_size
         sink,
         result,
         scores,
-        logits,
-        torch.empty_like(logits),
+        torch.empty(n, heads, width, dtype=keys.dtype, device=q.device),
     )
     return result

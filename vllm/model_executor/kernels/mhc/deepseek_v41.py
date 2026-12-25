@@ -11,12 +11,22 @@ import torch
 import torch.nn.functional as F
 
 import vllm.envs as envs
+from vllm.models.deepseek_v41 import multi_rows
 from vllm.triton_utils import tl, triton
 
 _COL_PROJECTION = envs.VLLM_V41_COL_PROJ == "1"
 _COLB = int(envs.VLLM_V41_COL_B)
 _COL_BLOCK = int(envs.VLLM_V41_COL_BLOCK)
 _COL_WARPS = int(envs.VLLM_V41_COL_W)
+_GATE6 = envs.VLLM_V41_GATE6
+_GATE_COLS = envs.VLLM_V41_GATE_COLS == "1"
+# KCAMP1106 K1: rows that keep the fixed per-row FP32 reductions (the Triton
+# kernels below). Every kernel used for these rows computes each row
+# independently of the others, so inside a multi-request step 1..24 rows (up to
+# four requests of target + 5 drafts) give each request the bytes it gets
+# alone; larger M uses F.linear, whose cuBLAS reduction order depends on M.
+# Outside a step the deployed limit of 6 rows holds.
+_ROW_MAX = 6  # deployed; multi_rows.row_cap widens it inside a step
 
 
 @triton.jit
@@ -46,6 +56,33 @@ def _row_projection(
     if NORMALIZE:
         dot *= tl.rsqrt(squares / K + EPS)
     tl.store(out + row * N + col, dot)
+
+
+@triton.jit
+def _gate_cols(
+    x,
+    weight,
+    out,
+    M: tl.constexpr,
+    K: tl.constexpr,
+    N: tl.constexpr,
+    BLOCK: tl.constexpr,
+):
+    # One program per output column for all M (<= 8) rows. Every row runs the
+    # exact _row_projection body (same 1024-wide chunks, chunk order, loads,
+    # reduction and warps), so its FP32 result does not depend on M or on
+    # which kernel ran; the weight row is read once instead of M times.
+    col = tl.program_id(0)
+    index = tl.arange(0, BLOCK)
+    rows = tl.arange(0, 8)
+    acc = tl.zeros((8,), tl.float32)
+    for first in tl.static_range(triton.cdiv(K, BLOCK)):
+        k = first * BLOCK + index
+        for row in tl.static_range(M):
+            a = tl.load(x + row * K + k, k < K, 0).to(tl.float32)
+            b = tl.load(weight + col * K + k, k < K, 0).to(tl.float32)
+            acc = tl.where(rows == row, acc + tl.sum(a * b, 0), acc)
+    tl.store(out + rows * N + col, acc, rows < M)
 
 
 @triton.jit
@@ -146,7 +183,8 @@ def _hc_projection_finish(
 
 
 def fp32_projection(x, weight, *, normalized=False, eps=1e-20):
-    """FP32 gate/mHC projection; fixed per-row reductions for M1..6."""
+    """FP32 gate/mHC projection; fixed per-row reductions for M1..6
+    (1..24 inside a multi-request step)."""
     if x.ndim != 2 or weight.ndim != 2 or x.shape[1] != weight.shape[1]:
         raise ValueError("V4.1 FP32 projection shapes do not match")
     if (
@@ -157,7 +195,7 @@ def fp32_projection(x, weight, *, normalized=False, eps=1e-20):
         raise ValueError("V4.1 coefficients must be contiguous FP32")
     if x.device != weight.device:
         raise ValueError("V4.1 activations and coefficients must share a device")
-    if x.is_cuda and x.shape[0] <= 6:
+    if x.is_cuda and x.shape[0] <= multi_rows.row_cap(_ROW_MAX):
         result = torch.empty(
             x.shape[0], weight.shape[0], dtype=torch.float32, device=x.device
         )
@@ -188,6 +226,7 @@ def fp32_projection(x, weight, *, normalized=False, eps=1e-20):
             return result
         if (
             _COL_PROJECTION
+            and x.shape[0] <= 8  # the kernel holds 8 rows
             and x.shape[1] % _COL_BLOCK == 0
             and weight.shape[0] % _COLB == 0
         ):
@@ -205,6 +244,69 @@ def fp32_projection(x, weight, *, normalized=False, eps=1e-20):
                 num_warps=_COL_WARPS,
                 enable_fp_fusion=False,
             )
+            return result
+        if (
+            x.shape[0] > _ROW_MAX
+            and not normalized
+            and x.dtype == torch.float16
+            and weight.dtype in (torch.bfloat16, torch.float32)
+            and weight.shape == (384, 5120)
+        ):
+            # KCAMP1106 K1 (multi-request step, 7..24 rows): the router gate
+            # in 8-row chunks of _gate_cols, which runs _row_projection's body
+            # per row (bytes checked against the deployed row kernel by
+            # kcamp_conc/router_check.py) and reads the weight once per chunk
+            # instead of once per row.
+            for first in range(0, x.shape[0], 8):
+                rows = min(8, x.shape[0] - first)
+                _gate_cols[(weight.shape[0],)](
+                    x[first : first + rows],
+                    weight,
+                    result[first : first + rows],
+                    M=rows,
+                    K=x.shape[1],
+                    N=weight.shape[0],
+                    BLOCK=1024,
+                    enable_fp_fusion=False,
+                )
+            return result
+        if (
+            _GATE_COLS
+            and not normalized
+            and 0 < x.shape[0] <= 8  # the kernel holds 8 rows
+            # only the serving dtypes router_floor_check proves bit-equal
+            and x.dtype == torch.float16
+            and weight.dtype in (torch.bfloat16, torch.float32)
+            and weight.shape == (384, 5120)
+        ):
+            _gate_cols[(weight.shape[0],)](
+                x,
+                weight,
+                result,
+                M=x.shape[0],
+                K=x.shape[1],
+                N=weight.shape[0],
+                BLOCK=1024,
+                enable_fp_fusion=False,
+            )
+            return result
+        if (
+            _GATE6
+            and not normalized
+            and x.shape == (6, 5120)
+            and x.dtype == torch.float16
+            and weight.dtype == torch.bfloat16
+            and weight.shape == (384, 5120)
+        ):
+            if envs.VLLM_V41_RETRY_GATE6:
+                from vllm.model_executor.kernels.v41retry_bind import gate6
+
+                gate6(x, weight, result)
+                return result
+            from vllm.model_executor.kernels import v41k23
+
+            v41k23.load()
+            torch.ops.v41k23.gate6(x, weight, result)
             return result
         _row_projection[(x.shape[0], weight.shape[0])](
             x,

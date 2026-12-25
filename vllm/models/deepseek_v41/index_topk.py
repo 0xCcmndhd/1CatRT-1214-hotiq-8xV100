@@ -2,9 +2,14 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 """Dynamic-length top-k for the V4.1 indexer (fp16 scores, ascending output)."""
 
+import os
+
 import torch
 
+from vllm import envs
 from vllm.triton_utils import tl, triton
+
+from . import multi_rows
 
 
 @triton.jit
@@ -76,10 +81,43 @@ def _index_topk(
             ties += tl.sum(eq, 0)
 
 
+_INDEX_PREFILL = envs.VLLM_V41_INDEX_PREFILL
+_INDEX_SPARSE = envs.VLLM_V41_INDEX_SPARSE
+_INDEX_WARP = envs.VLLM_V41_INDEX_WARP
+
+
 def index_topk(out, scores, positions, valid, ratio, k=512):
     """out[r] = ascending indices of the top-k of scores[r, :n_r], -1 padded,
     n_r = (positions[r] + 1) // ratio (0 for invalid rows)."""
     assert scores.dtype == torch.float16 and scores.stride(1) == 1 and out.shape[1] == k
+    # One warp per segment only pays for large blocks. In particular,
+    # short final blocks have too few independent warps to fill a V100.
+    warp = (
+        _INDEX_WARP
+        and ratio == 1
+        and scores.shape[0] >= 128
+        and scores.shape[1] >= 172032
+        and scores.numel() >= (27 << 20)
+    )
+    if (
+        (warp or _INDEX_SPARSE or _INDEX_PREFILL)
+        and k == 512
+        and ratio in (1, 2)
+        and 64 <= scores.shape[0] <= 1024
+        and 32768 <= scores.shape[1] <= 262144
+        and scores.numel() <= (32 << 20)
+        and scores.is_contiguous()
+    ):
+        from vllm.model_executor.kernels import v41k23
+
+        v41k23.load()
+        if warp:
+            torch.ops.v41k23.index_warp(scores, positions, valid, out, ratio)
+        elif _INDEX_SPARSE:
+            torch.ops.v41k23.index_sparse(scores, positions, valid, out, ratio)
+        else:
+            torch.ops.v41k23.index_prefill(scores, positions, valid, out, ratio)
+        return out
     _index_topk[(scores.shape[0],)](
         scores,
         out,
@@ -96,7 +134,20 @@ def index_topk(out, scores, positions, valid, ratio, k=512):
     return out
 
 
-SEG = 8192
+def _segment_width():
+    # KCAMP1106 C1B: VLLM_V41_TOPK_SEG sets the decode top-k segment width
+    # (default 8192 = the deployed width). The selection is the same for every
+    # width: thresholds come from whole-row histograms and _seg_write places
+    # each index by the counts of all lower segments, so only the grid
+    # (rows x live / SEG programs) changes.
+    raw = os.environ.get("VLLM_V41_TOPK_SEG", "8192")
+    seg = int(raw)
+    if seg not in (1024, 2048, 4096, 8192):
+        raise ValueError(f"VLLM_V41_TOPK_SEG={raw}: expected 1024, 2048, 4096 or 8192")
+    return seg
+
+
+SEG = _segment_width()
 
 
 @triton.jit
@@ -261,14 +312,40 @@ def _seg_write(
 
 
 _SEG_WORK = {}
+_INDEX_SELECT = envs.VLLM_V41_INDEX_SELECT
+_INDEX_SELECT_WIDE = envs.VLLM_V41_INDEX_SELECT_WIDE
 
 
-def index_topk_parallel(out, scores, positions, valid, ratio, k=512):
-    """Same output as index_topk; segments of SEG scores run in parallel (few rows)."""
+def index_topk_parallel(out, scores, positions, valid, ratio, k=512, seg=None):
+    """Same output as index_topk; segments of SEG scores run in parallel (few rows).
+
+    seg overrides the module width (tests compare widths in one process)."""
     assert scores.dtype == torch.float16 and scores.stride(1) == 1 and out.shape[1] == k
     rows, width = scores.shape
-    nseg = triton.cdiv(width, SEG)
-    key = (scores.device, rows, nseg)
+    if _INDEX_SELECT and seg is None and rows == 6 and k == 512 and 0 < width <= 524289:
+        from vllm.model_executor.kernels import v41k23
+
+        v41k23.load()
+        # Stream-ordered allocation, including the private pool of each CUDA
+        # graph. No shared mutable counters across concurrent decode streams.
+        work = torch.empty((6, 1552), dtype=torch.int32, device=scores.device)
+        if _INDEX_SELECT_WIDE:
+            torch.ops.v41k23.index_select_wide(scores, positions, valid, out, work, ratio)
+        else:
+            torch.ops.v41k23.index_select(scores, positions, valid, out, work, ratio)
+        return out
+    seg = SEG if seg is None else seg
+    nseg = triton.cdiv(width, seg)
+    # KCAMP1106 K1 (VLLM_V41_MULTI_ROWS only): one work set per stream.
+    # Several requests' decode selections run as concurrent branches (one
+    # stream each) with the same (rows, nseg); a shared set would race.
+    # Same-stream calls are ordered. Switch off: the deployed key.
+    stream = (
+        torch.cuda.current_stream(scores.device).cuda_stream
+        if multi_rows.ENABLED
+        else None
+    )
+    key = (scores.device, rows, nseg, stream)
     if key not in _SEG_WORK:
         _SEG_WORK[key] = (
             torch.zeros(2, rows, 256, dtype=torch.int32, device=scores.device),
@@ -288,7 +365,7 @@ def index_topk_parallel(out, scores, positions, valid, ratio, k=512):
         hist[0],
         meta,
         PASS=1,
-        SEGMENT=SEG,
+        SEGMENT=seg,
         BLOCK=1024,
         **common,
     )
@@ -304,7 +381,7 @@ def index_topk_parallel(out, scores, positions, valid, ratio, k=512):
         hist[1],
         meta,
         PASS=2,
-        SEGMENT=SEG,
+        SEGMENT=seg,
         BLOCK=1024,
         **common,
     )
@@ -320,7 +397,7 @@ def index_topk_parallel(out, scores, positions, valid, ratio, k=512):
         meta,
         counts,
         nseg,
-        SEGMENT=SEG,
+        SEGMENT=seg,
         BLOCK=1024,
         **common,
     )
@@ -335,7 +412,7 @@ def index_topk_parallel(out, scores, positions, valid, ratio, k=512):
         meta,
         counts,
         nseg,
-        SEGMENT=SEG,
+        SEGMENT=seg,
         BLOCK=1024,
         SEGS=triton.next_power_of_2(nseg),
         **common,

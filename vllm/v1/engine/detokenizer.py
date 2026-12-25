@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+import sys
 from abc import ABC, abstractmethod
+from bisect import bisect_left
 
 import tokenizers
 import tokenizers.decoders
@@ -8,9 +10,11 @@ from packaging import version
 from tokenizers import Tokenizer
 from transformers import PreTrainedTokenizerFast
 
+from vllm import envs
 from vllm.logger import init_logger
 from vllm.tokenizers import TokenizerLike
 from vllm.tokenizers.detokenizer_utils import (
+    INITIAL_INCREMENTAL_DETOKENIZATION_OFFSET,
     convert_prompt_ids_to_tokens,
     detokenize_incrementally,
 )
@@ -25,6 +29,55 @@ USE_FAST_DETOKENIZER = version.parse(tokenizers.__version__) >= version.parse("0
 
 # Error string from https://github.com/huggingface/tokenizers/blob/909fdde2a4ffedd9295206f705eb612be2a91b12/tokenizers/src/tokenizer/mod.rs#L1042
 INVALID_PREFIX_ERR_MSG = "Invalid prefix encountered"
+
+# VLLM_V41_DETOK_TAIL (default off): prime the fast detokenizer's DecodeStream with a short prompt tail instead of the
+# whole prompt. Backport of vllm-project/vllm#67153 with the docstring of vllm-project/vllm#68780 (
+# Hill), as carried to 1Cat-vLLM in 1CatAI/1Cat-vLLM#1824; get_decode_stream_seed below is that code unchanged. Off:
+# the stream is primed with request.prompt_token_ids as before. Read once at import.
+DETOK_TAIL = envs.VLLM_V41_DETOK_TAIL
+
+# A UTF-8 character spans at most 4 bytes and byte-level / byte-fallback tokens
+# carry at least one byte each, so a window starting inside a character reaches
+# the character's first byte within 3 more tokens.
+_MAX_UTF8_SEED_EXTENSION = 3
+# Bounds the walk over prompt tokens that decode to no text (e.g. long runs of
+# skipped special tokens); such prompts are seeded with the full prompt.
+_MAX_SEED_WINDOW = 256
+
+
+def get_decode_stream_seed(
+    tokenizer: Tokenizer,
+    prompt_token_ids: list[int] | None,
+    skip_special_tokens: bool,
+) -> list[int] | None:
+    """Return a prompt tail that primes a `DecodeStream` like the full prompt.
+
+    The seed only shapes the first delta, so a short tail avoids an O(prompt)
+    decode. The tail holds `INITIAL_INCREMENTAL_DETOKENIZATION_OFFSET` tokens
+    that decode to text on their own (decoders like Metaspace treat the start
+    of the text specially), extended if its text ends in U+FFFD. Falls back to
+    the full prompt if the prompt's own text ends in U+FFFD.
+    """
+    if not prompt_token_ids:
+        return prompt_token_ids
+    start = len(prompt_token_ids)
+    min_start = max(0, start - _MAX_SEED_WINDOW)
+    needed = INITIAL_INCREMENTAL_DETOKENIZATION_OFFSET
+    for _ in range(_MAX_UTF8_SEED_EXTENSION + 1):
+        while start > min_start and needed > 0:
+            start -= 1
+            if tokenizer.decode(
+                [prompt_token_ids[start]], skip_special_tokens=skip_special_tokens
+            ):
+                needed -= 1
+        if needed > 0:
+            break
+        window = prompt_token_ids[start:]
+        text = tokenizer.decode(window, skip_special_tokens=skip_special_tokens)
+        if not text.endswith("\ufffd"):
+            return window
+        needed = 1
+    return prompt_token_ids
 
 
 class IncrementalDetokenizer:
@@ -113,21 +166,27 @@ class BaseIncrementalDetokenizer(IncrementalDetokenizer, ABC):
             skipped_stop_token_id = None
 
         # 1) Detokenize the new token ids incrementally.
-        stop_check_offset = len(self.output_text)
+        num_prev_tokens = self.num_output_tokens()
+        first_new_token_index = len(self.token_ids)
+        # Output text offsets at the boundaries of the new tokens.
+        token_offsets = [len(self.output_text)] if self.stop else None
         for new_token_id in new_token_ids:
             self.token_ids.append(new_token_id)
             self.output_text += self.decode_next(new_token_id)
-            # Support min_tokens, see https://github.com/vllm-project/vllm/pull/22014
-            if self.min_tokens and self.num_output_tokens() <= self.min_tokens:
-                stop_check_offset = len(self.output_text)
+            if token_offsets is not None:
+                token_offsets.append(len(self.output_text))
 
         if skipped_stop_token_id is not None:
             # Cleanup after skipping detokenization.
             self.token_ids.append(skipped_stop_token_id)
+            if token_offsets is not None:
+                token_offsets.append(len(self.output_text))
 
         # 2) Evaluate stop strings.
         stop_string = None
-        if self.stop and self.num_output_tokens() > self.min_tokens:
+        if token_offsets is not None and self.num_output_tokens() > self.min_tokens:
+            # Support min_tokens, see https://github.com/vllm-project/vllm/pull/22014
+            stop_check_offset = token_offsets[max(self.min_tokens - num_prev_tokens, 0)]
             stop = check_stop_strings(
                 output_text=self.output_text,
                 new_char_count=len(self.output_text) - stop_check_offset,
@@ -136,6 +195,13 @@ class BaseIncrementalDetokenizer(IncrementalDetokenizer, ABC):
             )
             if stop is not None:
                 stop_string, truncate_to = stop
+                stop_end = len(self.output_text) if truncate_to == -1 else truncate_to
+                if not self.include_stop_str_in_output:
+                    stop_end += len(stop_string)
+                # Keep the token completing the stop, including any characters
+                # after the stop inside that token, but drop later tokens.
+                num_kept = bisect_left(token_offsets, stop_end, lo=1)
+                del self.token_ids[first_new_token_index + num_kept :]
                 if truncate_to != -1:
                     self.output_text = self.output_text[:truncate_to]
 
@@ -180,8 +246,13 @@ class FastIncrementalDetokenizer(BaseIncrementalDetokenizer):
         # Look up DecodeStream on the module so backend patches (e.g. the
         # fastokens shim that replaces ``tokenizers.decoders.DecodeStream``)
         # are honored regardless of import order.
+        # VLLM_V41_DETOK_TAIL: the prompt tail that streams the same text (get_decode_stream_seed).
         self.stream = tokenizers.decoders.DecodeStream(
-            ids=request.prompt_token_ids,
+            ids=get_decode_stream_seed(
+                self.tokenizer, request.prompt_token_ids, self.skip_special_tokens
+            )
+            if DETOK_TAIL
+            else request.prompt_token_ids,
             skip_special_tokens=self.skip_special_tokens,
         )
 
@@ -320,10 +391,19 @@ def check_stop_strings(
     Where stop_string is the matched stop string and offset is the
     length to which output_text should be truncated, or -1 for no
     truncation.
+
+    When several stop strings match within the newly generated text (for
+    example when speculative decoding appends multiple tokens in a single
+    step), the stop string that completes earliest in the text is selected,
+    so the result matches appending one token at a time. Ties are broken by
+    stop-list order.
     """
     if not new_char_count or not stop:
         return None
 
+    best_stop_str: str | None = None
+    best_stop_index = 0
+    best_end = sys.maxsize
     for stop_str in stop:
         stop_string_len = len(stop_str)
         # Avoid searching already-searched text.
@@ -331,14 +411,22 @@ def check_stop_strings(
         if stop_index == -1:
             continue
 
-        if include_in_output:
-            # Truncate to end of stop string.
-            stop_index += stop_string_len
-            if stop_index >= len(output_text):
-                # No truncation required.
-                return stop_str, -1
+        # Prefer the stop string that completes earliest in the text.
+        end = stop_index + stop_string_len
+        if end < best_end:
+            best_stop_str = stop_str
+            best_stop_index = stop_index
+            best_end = end
 
-        # Truncate the output text to either the beginning
-        # or end of the stop string.
-        return stop_str, stop_index
-    return None
+    if best_stop_str is None:
+        return None
+
+    if include_in_output:
+        # Truncate to end of stop string.
+        if best_end >= len(output_text):
+            # No truncation required.
+            return best_stop_str, -1
+        return best_stop_str, best_end
+
+    # Truncate the output text to the beginning of the stop string.
+    return best_stop_str, best_stop_index

@@ -47,12 +47,23 @@ from vllm.v1.core.sched.output import (
     NewRequestData,
     SchedulerOutput,
 )
+from vllm.v1.core.sched.pp_keep_batch import pp_keep_batch_decision
 from vllm.v1.core.sched.request_queue import (
     RequestQueue,
     SchedulingPolicy,
     create_request_queue,
 )
 from vllm.v1.core.sched.utils import check_stop, remove_all
+from vllm.v1.core.sched.v41_multi_seq import (
+    Admission,
+    V41SchedulerMultiSeq,
+    admission,
+    group_size,
+    multi_seq_decision,
+    multi_seq_requested,
+    prefill_policy,
+    store_requested,
+)
 from vllm.v1.engine import EngineCoreEventType, EngineCoreOutput, EngineCoreOutputs
 from vllm.v1.kv_cache_interface import KVCacheConfig, MambaSpec
 from vllm.v1.metrics.perf import ModelMetrics, PerfStats
@@ -77,6 +88,13 @@ def _ddtree_debug_log(message: str, *args: object) -> None:
 
 
 class Scheduler(SchedulerInterface):
+    # VLLM_V41_PP_KEEP_BATCH (set in __init__); class defaults keep schedulers
+    # built without __init__ (unit-test stubs) on the default path.
+    pp_keep_batch: bool = False
+    _pp_keep_batch_kept_logged: bool = False
+    # VLLM_V41_MULTI_SEQ (set in __init__ when the knob is on for V4.1).
+    v41_multi_seq: V41SchedulerMultiSeq | None = None
+
     def __init__(
         self,
         vllm_config: VllmConfig,
@@ -261,6 +279,15 @@ class Scheduler(SchedulerInterface):
 
         self.use_eagle = False
         self.num_spec_tokens = vllm_config.num_speculative_tokens
+        # draft-checking item 2a: the DSpark cut's tables (shadow) and host
+        # wait (on); None and nothing imported with VLLM_DSPARK_CUT_MODE off.
+        self.dspark_cut_stats = None
+        _cut_mode = os.environ.get("VLLM_DSPARK_CUT_MODE", "off")
+        if _cut_mode != "off" and speculative_config is not None:
+            from vllm.v1.core.sched.dspark_cut_stats import CutStats
+            from vllm.v1.worker.gpu.spec_decode.dspark.cut import parse_mode
+
+            self.dspark_cut_stats = CutStats(parse_mode(_cut_mode), self.num_spec_tokens)
         self.num_lookahead_tokens = vllm_config.num_lookahead_tokens
         if speculative_config and speculative_config.use_eagle_kv_cache():
             self.use_eagle = True
@@ -281,6 +308,7 @@ class Scheduler(SchedulerInterface):
             hash_block_size=hash_block_size,
             metrics_collector=self.kv_metrics_collector,
             prefix_cache_retention_interval=self.cache_config.prefix_cache_retention_interval,
+            partial_prefix_cache=self.cache_config.partial_prefix_cache,
         )
         # Bind GPU block pool to the KV connector. This must happen after
         # kv_cache_manager is constructed so block_pool is available.
@@ -288,7 +316,26 @@ class Scheduler(SchedulerInterface):
             self.connector.bind_gpu_block_pool(self.kv_cache_manager.block_pool)
 
         self.use_pp = self.parallel_config.pipeline_parallel_size > 1
+        self.pp_size = self.parallel_config.pipeline_parallel_size
         self.use_v2_model_runner = vllm_config.use_v2_model_runner
+        # VLLM_V41_PP_KEEP_BATCH: keep the previous-step record across a fully
+        # empty pipeline step, so a running request's history is not resent.
+        # The runner takes the same decision (pp_keep_batch.py).
+        self.pp_keep_batch, pp_keep_batch_reason = pp_keep_batch_decision(vllm_config)
+        self._pp_keep_batch_kept_logged = False
+        if self.pp_keep_batch:
+            logger.info(
+                "VLLM_V41_PP_KEEP_BATCH=1 active (scheduler): %s.",
+                pp_keep_batch_reason,
+            )
+        elif pp_keep_batch_reason:
+            logger.warning(
+                "VLLM_V41_PP_KEEP_BATCH=1 ignored (scheduler): %s; the default "
+                "path runs.",
+                pp_keep_batch_reason,
+            )
+        if multi_seq_requested():
+            self._v41_init_multi_seq(vllm_config)
         self.current_step = 0
         self.scheduler_reserve_full_isl = (
             self.scheduler_config.scheduler_reserve_full_isl
@@ -561,6 +608,11 @@ class Scheduler(SchedulerInterface):
                     getattr(request, "shared_prefix_boundary", 0)
                     // block_size
                     * block_size,
+                    *(
+                        self.kv_cache_manager.partial_prefix_stops(request, start, end)
+                        if getattr(self.kv_cache_manager, "partial_cache", None)
+                        else ()
+                    ),
                 )
                 if start < stop < end
             ),
@@ -676,10 +728,19 @@ class Scheduler(SchedulerInterface):
                 self.max_num_scheduled_tokens // num_eligible_reqs,
             )
 
+        if self.v41_multi_seq is not None:
+            token_budget = self._v41_begin_step(token_budget)
+
         # First, schedule the RUNNING requests.
         req_index = 0
         while req_index < len(self.running) and token_budget > 0:
             request = self.running[req_index]
+
+            if self.v41_multi_seq is not None and self.v41_multi_seq.skip_running(
+                request
+            ):
+                req_index += 1
+                continue
 
             if self.current_step < request.next_decode_eligible_step:
                 req_index += 1
@@ -706,6 +767,13 @@ class Scheduler(SchedulerInterface):
                 + request.num_output_placeholders
                 - request.num_computed_tokens
             )
+            if num_new_tokens < 0:
+                # PP>1 without async scheduling: a verify step of this request
+                # is still in flight. Scheduling counted its draft rows as
+                # computed, but its sampled tokens are not appended yet, so the
+                # count goes negative. Same case as 1.(1) below: wait for it.
+                req_index += 1
+                continue
             ddtree_payload_for_tree_schedule = self._ddtree_payload_for_tree_schedule(
                 request
             )
@@ -759,6 +827,11 @@ class Scheduler(SchedulerInterface):
             num_new_tokens = self._balanced_prefill_chunk(
                 request, request.num_computed_tokens, num_new_tokens
             )
+            if self.v41_multi_seq is not None:
+                # VLLM_V41_PP_TURN_CHUNKS (off: the rows as they are)
+                num_new_tokens = self.v41_multi_seq.prompt_chunk_rows(
+                    request, request.num_computed_tokens, num_new_tokens
+                )
 
             num_new_tokens = limit_prefill(request.request_id, num_new_tokens)
 
@@ -973,6 +1046,10 @@ class Scheduler(SchedulerInterface):
             step_skipped_waiting = create_request_queue(self.policy)
 
             while (self.waiting or self.skipped_waiting) and token_budget > 0:
+                if self.v41_multi_seq is not None and self.v41_multi_seq.skip_waiting(
+                    len(num_scheduled_tokens)
+                ):
+                    break
                 if len(self.running) == self.max_num_running_reqs:
                     break
 
@@ -991,6 +1068,16 @@ class Scheduler(SchedulerInterface):
                             "%s is still in WAITING_FOR_REMOTE_KVS state.",
                             request_id,
                         )
+                    request_queue.pop_request()
+                    step_skipped_waiting.prepend_request(request)
+                    continue
+
+                # VLLM_V41_MULTI_SEQ (K4d): a structured-output request is
+                # admitted only into an empty server, and nothing joins it or
+                # overtakes it while it waits (v41_multi_seq.may_admit).
+                if self.v41_multi_seq is not None and self.v41_multi_seq.defer_waiting(
+                    request
+                ):
                     request_queue.pop_request()
                     step_skipped_waiting.prepend_request(request)
                     continue
@@ -1021,6 +1108,14 @@ class Scheduler(SchedulerInterface):
                         self.kv_cache_manager.get_computed_blocks(request)
                     )
 
+                    # VLLM_V41_STORE: a store hit is admitted as external
+                    # computed tokens (no connector: _unsupported refuses one).
+                    if (
+                        self.v41_multi_seq is not None
+                        and request.v41_store_hit is not None
+                    ):
+                        num_external_computed_tokens = request.v41_store_hit.at
+
                     # Get externally-cached tokens if using a KVConnector.
                     if self.connector is not None:
                         ext_tokens, load_kv_async = (
@@ -1028,6 +1123,8 @@ class Scheduler(SchedulerInterface):
                                 request, num_new_local_computed_tokens
                             )
                         )
+                        if request.skip_reading_prefix_cache:
+                            ext_tokens, load_kv_async = 0, False
 
                         if ext_tokens is None:
                             # The request cannot be scheduled because
@@ -1097,6 +1194,11 @@ class Scheduler(SchedulerInterface):
                     num_new_tokens = self._balanced_prefill_chunk(
                         request, num_computed_tokens, num_new_tokens
                     )
+                    if self.v41_multi_seq is not None:
+                        # VLLM_V41_PP_TURN_CHUNKS (off: the rows as they are)
+                        num_new_tokens = self.v41_multi_seq.prompt_chunk_rows(
+                            request, num_computed_tokens, num_new_tokens, admission=True
+                        )
                     prefill_remaining[request.request_id] = max(
                         0,
                         max(request.num_prompt_tokens, request.num_tokens - 1)
@@ -1314,8 +1416,15 @@ class Scheduler(SchedulerInterface):
             )
 
         # Record the request ids that were scheduled in this step.
-        self.prev_step_scheduled_req_ids.clear()
-        self.prev_step_scheduled_req_ids.update(num_scheduled_tokens.keys())
+        if self.v41_multi_seq is not None:
+            v41_slots = self._v41_end_step(
+                num_scheduled_tokens, scheduled_new_reqs, scheduled_resumed_reqs
+            )
+        elif self.pp_keep_batch and not num_scheduled_tokens:
+            self._keep_prev_step_record_on_empty_step()
+        else:
+            self.prev_step_scheduled_req_ids.clear()
+            self.prev_step_scheduled_req_ids.update(num_scheduled_tokens.keys())
 
         new_block_ids_to_zero = (
             (self.kv_cache_manager.take_new_block_ids() or None)
@@ -1363,10 +1472,16 @@ class Scheduler(SchedulerInterface):
             finished_req_ids=self.finished_req_ids,
             free_encoder_mm_hashes=self.encoder_cache_manager.get_freed_mm_hashes(),
             new_block_ids_to_zero=new_block_ids_to_zero,
+            kv_block_copies=self.kv_cache_manager.take_block_copies() or None,
             boundary_state_offloads=(
                 boundary_state_offloads if self.connector is not None else None
             ),
         )
+        if self.v41_multi_seq is not None:
+            scheduler_output.v41_slots = v41_slots
+            scheduler_output.v41_concurrent = len(self.running) > 1
+            if self.v41_multi_seq.slots.store is not None:
+                scheduler_output.v41_store_ops = self.v41_multi_seq.slots.take_store_ops()
 
         # NOTE(Kuntai): this function is designed for multiple purposes:
         # 1. Plan the KV cache store
@@ -1435,6 +1550,18 @@ class Scheduler(SchedulerInterface):
             request.is_prefill_chunk = request.num_computed_tokens < (
                 request.num_tokens + request.num_output_placeholders
             )
+            if self.use_v2_model_runner and not request.is_prefill_chunk:
+                # Model Runner V2 under pipeline parallelism: the stages before the
+                # last get this step's sampled tokens, accepted count and next drafts
+                # through PPHandler's slot ring, at the start of the pp_size-th
+                # execute_model call after this one (one call per scheduling step,
+                # empty steps included). The request must not run again before that,
+                # or its first stage embeds what the request-state row held before.
+                # The batch queue alone spaces a lone request's FIRST decode step
+                # only two calls after its prompt's step (R E R E E R ...), which is
+                # enough for two stages and one call early for three
+                # (tests/v1/core/test_pp_sampled_ring_cadence.py).
+                request.next_decode_eligible_step = self.current_step + self.pp_size
             scheduler_output.has_structured_output_requests |= (
                 request.use_structured_output and not request.is_prefill_chunk
             )
@@ -1503,6 +1630,142 @@ class Scheduler(SchedulerInterface):
         if self.log_stats:
             session.record_event(EngineCoreEventType.QUEUED)
 
+    def v41_store_admin(self, action: str, key: str | None) -> dict:
+        """VLLM_V41_STORE (item 5 M8), through EngineCore's utility call:
+        'list' the entries, or 'drop' the pinned entry of ``key``."""
+        if self.v41_multi_seq is None or self.v41_multi_seq.slots.store is None:
+            raise ValueError("VLLM_V41_STORE is off")
+        store = self.v41_multi_seq.slots.store
+        if action == "list":
+            return store.listing()
+        if action == "drop":
+            from vllm.v1.core.sched.v41_store import parse_pin_key
+
+            entry = store.drop_pin(parse_pin_key(key))
+            if entry is None:
+                return {"dropped": None, "key": key, "why": "no such key"}
+            return {"dropped": key, "entry": entry}
+        raise ValueError(f"v41_store_admin: unknown action {action!r}")
+
+    def _v41_init_multi_seq(self, vllm_config: VllmConfig) -> None:
+        """VLLM_V41_MULTI_SEQ: one slot per running request, one request per
+        step (v41_multi_seq.py). Raises for an unsupported V4.1 config."""
+        enabled, reason = multi_seq_decision(vllm_config)
+        if not enabled:
+            logger.warning(
+                "VLLM_V41_MULTI_SEQ=1 ignored (scheduler): %s; the default path "
+                "runs.",
+                reason,
+            )
+            return
+        from vllm.models.deepseek_v41 import multi_rows
+        from vllm.v1.core import kv_cache_manager
+
+        policy = prefill_policy(self.scheduler_config.enable_chunked_prefill)
+        store = None
+        if store_requested():
+            # VLLM_V41_STORE: imported only with the store on.
+            from vllm.v1.core.sched.v41_store_files import scheduler_store
+
+            store = scheduler_store(
+                vllm_config, self.kv_cache_config, self.max_num_running_reqs
+            )
+        self.v41_multi_seq = V41SchedulerMultiSeq(
+            self.max_num_running_reqs,
+            kv_cache_manager._V41_RING_REACH,
+            kv_cache_manager._V41_SESSION_PREFIX,
+            policy,
+            self.max_num_scheduled_tokens,
+            group_size(self.max_num_running_reqs, multi_rows.ENABLED),
+            # The batch queue holds one step per pipeline stage.
+            self.parallel_config.pipeline_parallel_size,
+            store=store,
+        )
+        self.kv_cache_manager.v41_multi_seq_slots = self.v41_multi_seq.slots
+        logger.info(
+            "VLLM_V41_MULTI_SEQ=1 active (scheduler): %s; prefill beside "
+            "decoders: decode first, %d decode step(s) per decoding request "
+            "per full prefill step (pro rata), up to %d prefill step(s) in a "
+            "row, prefill chunk %s.",
+            reason,
+            policy.decode_turns,
+            policy.prefill_burst,
+            f"{policy.prefill_chunk} tokens"
+            if policy.prefill_chunk
+            else f"= the token budget ({self.max_num_scheduled_tokens})",
+        )
+
+    def _v41_begin_step(self, token_budget: int) -> int:
+        """Choose the step's request; returns the step's token budget."""
+        multi = self.v41_multi_seq
+        assert multi is not None
+        multi.begin_step(
+            self.running,
+            bool(self.waiting or self.skipped_waiting),
+            len(self.running) < self.max_num_running_reqs
+            and self._pause_state == PauseState.UNPAUSED,
+            self.current_step,
+            any(
+                admission(r) is Admission.EXCLUSIVE
+                for r in itertools.chain(self.waiting, self.skipped_waiting)
+            ),
+            burst_waiting=(
+                tuple(self.waiting)
+                if multi.align_bursts
+                and self.running
+                and self.waiting
+                and not self.skipped_waiting
+                and len(self.running) + len(self.waiting) <= 5
+                else ()
+            ),
+        )
+        return multi.step_token_budget(token_budget)
+
+    def _v41_end_step(
+        self,
+        num_scheduled_tokens: dict[str, int],
+        scheduled_new_reqs: list[Request],
+        scheduled_resumed_reqs: list[Request],
+    ) -> dict[str, int]:
+        """Slots for the admitted requests, the LRU stamps and the held
+        record (the runner keeps every running request it has seen)."""
+        multi = self.v41_multi_seq
+        assert multi is not None
+        v41_slots = multi.end_step(
+            num_scheduled_tokens.keys(),
+            itertools.chain(scheduled_new_reqs, scheduled_resumed_reqs),
+            self.current_step,
+            sum(num_scheduled_tokens.values()),
+        )
+        running_ids = {request.request_id for request in self.running}
+        multi.held_record(
+            self.prev_step_scheduled_req_ids, num_scheduled_tokens.keys(), running_ids
+        )
+        for req_id in [r for r in multi.last_step if r not in running_ids]:
+            multi.forget(req_id)
+        return v41_slots
+
+    def _keep_prev_step_record_on_empty_step(self) -> None:
+        """VLLM_V41_PP_KEEP_BATCH: this step scheduled no request at all.
+
+        The runner keeps its persistent batch across such a step, so a request
+        that ran in the step before it is still held there and needs no
+        resend of its history. Keep the record for the requests that are still
+        running: a request preempted or finished meanwhile leaves the record,
+        so a resumed request is never treated as held.
+        """
+        if self.prev_step_scheduled_req_ids:
+            running_ids = {request.request_id for request in self.running}
+            kept = self.prev_step_scheduled_req_ids
+            kept.intersection_update(running_ids)
+            if kept and not self._pp_keep_batch_kept_logged:
+                self._pp_keep_batch_kept_logged = True
+                logger.info(
+                    "VLLM_V41_PP_KEEP_BATCH: first empty pipeline step kept the "
+                    "previous-step record of %d running request(s).",
+                    len(kept),
+                )
+
     def _make_cached_request_data(
         self,
         running_reqs: list[Request],
@@ -1543,7 +1806,13 @@ class Scheduler(SchedulerInterface):
             if idx >= num_running_reqs:
                 assert not scheduled_in_prev_step
                 resumed_req_ids.add(req_id)
-            if not scheduled_in_prev_step:
+            # Only the V1 runner reads this history: it drops a request that skipped a
+            # step from its persistent batch and rebuilds the outputs from it. The V2
+            # runner keeps every request's tokens on the GPU and gets a resumed
+            # request as a new one, so under PP (a request is scheduled every
+            # pp_size-th step) the copy and its serialization would cost the whole
+            # context length per decode step: about 4 ms at 287k tokens.
+            if not scheduled_in_prev_step and not self.use_v2_model_runner:
                 all_token_ids[req_id] = req.all_token_ids.copy()
             new_block_ids.append(
                 req_to_new_blocks[req_id].get_block_ids(allow_none=True)
@@ -1755,6 +2024,12 @@ class Scheduler(SchedulerInterface):
         scheduler_output: SchedulerOutput,
         model_runner_output: ModelRunnerOutput,
     ) -> dict[int, EngineCoreOutputs]:
+        if self.v41_multi_seq is not None and self.v41_multi_seq.slots.store is not None:
+            # VLLM_V41_STORE (bed boot 4): every worker ran this step's
+            # restores; the chunks they read are no longer held.
+            for new_req in scheduler_output.scheduled_new_reqs:
+                if new_req.v41_store_restore is not None:
+                    self.v41_multi_seq.slots.store.release(new_req.req_id)
         self.mixed_prefill_budget.update(model_runner_output.mixed_prefill_timing)
         sampled_token_ids = model_runner_output.sampled_token_ids
         logprobs = model_runner_output.logprobs
@@ -1778,6 +2053,20 @@ class Scheduler(SchedulerInterface):
             kv_stats = self.connector.get_kv_connector_stats()
             if kv_stats:
                 kv_connector_stats = kv_connector_stats.aggregate(kv_stats)
+
+        if self.dspark_cut_stats is not None and model_runner_output.dspark_cut is not None:
+            # Item 2a: lengths of drafts verified in this step (or a later one).
+            # A request already freed (or finished and kept only for a KV
+            # transfer) is never verified again: the loop below skips it the
+            # same way. Its lengths (its last proposal, reported one round
+            # late) are dropped here, or they would stay in CutStats forever.
+            report = model_runner_output.dspark_cut
+            gone = {
+                rid
+                for rid in report.lengths
+                if (r := self.requests.get(rid)) is None or r.is_finished()
+            }
+            self.dspark_cut_stats.receive(report.without(gone))
 
         failed_kv_load_req_ids = None
         if kv_connector_output and kv_connector_output.invalid_block_ids:
@@ -1845,6 +2134,8 @@ class Scheduler(SchedulerInterface):
                 num_draft_tokens = len(scheduled_spec_token_ids)
                 num_accepted = len(generated_token_ids) - 1
                 num_rejected = num_draft_tokens - num_accepted
+                if self.dspark_cut_stats is not None:
+                    self.dspark_cut_stats.observe(req_id, num_draft_tokens, num_accepted)
                 # num_computed_tokens represents the number of tokens
                 # processed in the current step, considering scheduled
                 # tokens and rejections. If some tokens are rejected,
@@ -1959,6 +2250,16 @@ class Scheduler(SchedulerInterface):
                 finished = self._handle_stopped_request(request)
                 if finished:
                     kv_transfer_params = self._free_request(request)
+                    if (
+                        self.v41_multi_seq is not None
+                        and self.v41_multi_seq.slots.store is not None
+                        and req_id in self.v41_multi_seq.slots.pin_results
+                    ):
+                        # Item 5: the warm call's reply names its pin result.
+                        from vllm.v1.core.sched.v41_store import pin_reply
+
+                        kv_transfer_params = {"v41_store_pin": pin_reply(
+                            self.v41_multi_seq.slots.pin_results.pop(req_id))}
 
                 if status_before_stop == RequestStatus.RUNNING:
                     stopped_running_reqs.add(request)
@@ -2074,6 +2375,8 @@ class Scheduler(SchedulerInterface):
                 spec_decoding_stats, kv_connector_stats, cudagraph_stats, perf_stats
             )
         ) is not None:
+            if self.dspark_cut_stats is not None:
+                stats.dspark_cut = self.dspark_cut_stats.snapshot()
             # Return stats to only one of the front-ends.
             if (eco := next(iter(engine_core_outputs.values()), None)) is None:
                 # We must return the stats even if there are no request
@@ -2422,6 +2725,8 @@ class Scheduler(SchedulerInterface):
         connector_delay_free_blocks, kv_xfer_params = self._connector_finished(request)
         self.encoder_cache_manager.free(request)
         request_id = request.request_id
+        if self.dspark_cut_stats is not None:
+            self.dspark_cut_stats.forget(request_id)
         self.finished_req_ids.add(request_id)
         if self.finished_req_ids_dict is not None:
             self.finished_req_ids_dict[request.client_index].add(request_id)
@@ -2573,7 +2878,13 @@ class Scheduler(SchedulerInterface):
         connector_stats_payload = (
             kv_connector_stats.data if kv_connector_stats else None
         )
+        v41_store = (
+            self.v41_multi_seq.slots.store.stats()
+            if self.v41_multi_seq is not None and self.v41_multi_seq.slots.store is not None
+            else None
+        )
         return SchedulerStats(
+            v41_store=v41_store,
             num_running_reqs=len(self.running),
             num_waiting_reqs=len(self.waiting),
             num_skipped_waiting_reqs=len(self.skipped_waiting),
@@ -2607,6 +2918,9 @@ class Scheduler(SchedulerInterface):
         return spec_decoding_stats
 
     def shutdown(self) -> None:
+        if self.v41_multi_seq is not None and self.v41_multi_seq.slots.store is not None:
+            # VLLM_V41_STORE (Amendment 7): the queued entry files are written.
+            self.v41_multi_seq.slots.store.shutdown()
         if self.kv_event_publisher:
             self.kv_event_publisher.shutdown()
         if self.connector is not None:

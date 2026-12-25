@@ -238,6 +238,8 @@ class MixedPrefillTiming:
     decode_tokens: int
     budget_tokens: int
     elapsed_ms: float
+    # The step replayed a CUDA graph instead of running eagerly.
+    cuda_graph: bool = False
 
 
 # ModelRunnerOutput is serialized and sent to the scheduler process.
@@ -294,6 +296,10 @@ class ModelRunnerOutput:
 
     # Completed GPU timing only; CUDA events never cross process boundaries.
     mixed_prefill_timing: MixedPrefillTiming | None = None
+
+    # VLLM_V41_MULTI_SEQ: the step's drafts travel with its output. ``None``
+    # when the knob is off; the engine then takes its usual draft path.
+    v41_multi_seq_drafts: "DraftTokenIds | None" = None
 
     @staticmethod
     def with_kv_conn_output_only(

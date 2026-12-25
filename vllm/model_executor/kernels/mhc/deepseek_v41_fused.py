@@ -14,14 +14,28 @@ finishes the mixes, Sinkhorn and the normalized FP16 collapse. Reduction order
 is fixed per row, so M1..M6 graphs produce identical routes for a token.
 """
 
+import os
+
 import torch
 
 import vllm.envs as envs
+from vllm.logger import init_logger
 from vllm.triton_utils import tl, triton
+
+logger = init_logger(__name__)
 
 H = 5120
 COLS = 256
 CHUNKS = H // COLS  # 20
+
+_MHC_PREFILL = envs.VLLM_V41_MHC_PREFILL == "1"
+if _MHC_PREFILL:
+    if envs.VLLM_V41_HC_TOKEN_BLOCKED == "1":
+        raise ValueError(
+            "L2c requires the 9Z windowed route (VLLM_V41_HC_TOKEN_BLOCKED=0)"
+        )
+    from .deepseek_v41_regs import MIN_ROWS, register_transition
+
 
 
 @triton.jit
@@ -201,16 +215,18 @@ def _transition_finish(
     HC_EPS: tl.constexpr,
     ITERS: tl.constexpr,
     BLOCK: tl.constexpr,
+    COLLAPSE: tl.constexpr = True,
 ):
     t = tl.program_id(0)
-    total = tl.full((), 0, tl.float32)
-    for c in range(CHUNKS):
-        total += tl.load(csquares + t * CHUNKS + c)
-    inv = tl.rsqrt(total / H + NORM_EPS)
-    for first in range(0, H, BLOCK):
-        col = first + tl.arange(0, BLOCK)
-        v = tl.load(cbuf + t * H + col) * inv * tl.load(norm + col)
-        tl.store(out + t * H + col, v.to(tl.float16))
+    if COLLAPSE:
+        total = tl.full((), 0, tl.float32)
+        for c in range(CHUNKS):
+            total += tl.load(csquares + t * CHUNKS + c)
+        inv = tl.rsqrt(total / H + NORM_EPS)
+        for first in range(0, H, BLOCK):
+            col = first + tl.arange(0, BLOCK)
+            v = tl.load(cbuf + t * H + col) * inv * tl.load(norm + col)
+            tl.store(out + t * H + col, v.to(tl.float16))
     if MIX:
         i = tl.arange(0, 4)
         sq = tl.full((), 0, tl.float32)
@@ -238,6 +254,7 @@ def _transition_finish(
             value = value / (tl.sum(value, 1)[:, None] + HC_EPS)
             value = value / (tl.sum(value, 0)[None, :] + HC_EPS)
         tl.store(comb + t * 16 + location, value)
+
 
 
 _WINDOW = int(envs.VLLM_V41_HC_WINDOW)
@@ -388,8 +405,28 @@ def hc_transition(
         or not y.is_contiguous()
     ):
         raise ValueError("V4.1 fused HC transition requires FP32 [T, 4, 5120]")
+    if _MHC_PREFILL and tokens >= MIN_ROWS:
+        return register_transition(
+            residual, y, post, comb, collapse_pre, norm_weight, fn, scale, base,
+            norm_eps=norm_eps, hc_eps=hc_eps, iters=iters,
+        )
     mix = fn is not None
     device = residual.device
+    if _FUSE_TRANSITION and _V3 and 0 < tokens <= _FT_TOKENS:
+        return _hc_transition_fused(
+            residual,
+            y,
+            post,
+            comb,
+            collapse_pre,
+            norm_weight,
+            fn,
+            scale,
+            base,
+            norm_eps,
+            hc_eps,
+            iters,
+        )
     if _V3 and 0 < tokens <= 8:
         return _hc_transition3(
             residual,
@@ -733,6 +770,8 @@ def _hc_transition_cuda(
 
 _V3 = envs.VLLM_V41_HC_V3 == "1"
 _V3_GROUPS = int(envs.VLLM_V41_HC_V3_GROUPS)
+_HC6_PARTS = envs.VLLM_V41_HC6_PARTS
+_HC6_FINISH = envs.VLLM_V41_HC6_FINISH
 
 
 @triton.jit
@@ -926,7 +965,387 @@ def _hc_transition3(
         dots = sq = pre = post_n = comb_n = csq
     out = torch.empty(tokens, H, dtype=torch.float16, device=device)
     groups = _V3_GROUPS if mix else 1
-    _transition_parts3[(tokens, CHUNKS, groups)](
+    # Both launches exchange the original twenty partials, in the original
+    # chunk order. The stage-ending call without a next mix stays unchanged.
+    six = tokens == 6 and mix
+    if six and (_HC6_PARTS or _HC6_FINISH):
+        from vllm.model_executor.kernels import v41k23
+
+        v41k23.load()
+    if six and _HC6_PARTS:
+        torch.ops.v41k23.hc6_parts(
+            residual, y, post, comb, fn, collapse_pre, cbuf, dots, sq, csq
+        )
+    else:
+        _transition_parts3[(tokens, CHUNKS, groups)](
+            residual,
+            y,
+            post,
+            comb,
+            fn if mix else post,
+            collapse_pre,
+            cbuf,
+            dots,
+            sq,
+            csq,
+            MIX=mix,
+            H=H,
+            COLS=COLS,
+            CHUNKS=CHUNKS,
+            ROWS=24 // groups,
+            num_warps=4,
+            enable_fp_fusion=False,
+        )
+    if six and _HC6_FINISH and (norm_eps, hc_eps, iters) == (1e-20, 1e-6, 20):
+        torch.ops.v41k23.hc6_finish(
+            residual, y, post, comb, dots, sq, csq, cbuf, norm_weight, out,
+            scale, base, pre, post_n, comb_n,
+        )
+    else:
+        _transition_finish3[(tokens, CHUNKS)](
+            residual,
+            y,
+            post,
+            comb,
+            dots,
+            sq,
+            csq,
+            cbuf,
+            norm_weight,
+            out,
+            scale if mix else csq,
+            base if mix else csq,
+            pre,
+            post_n,
+            comb_n,
+            MIX=mix,
+            H=H,
+            COLS=COLS,
+            CHUNKS=CHUNKS,
+            NORM_EPS=norm_eps,
+            HC_EPS=hc_eps,
+            ITERS=iters,
+            num_warps=4,
+            enable_fp_fusion=False,
+        )
+    return out, ((pre, post_n, comb_n) if mix else None)
+
+
+# --- VLLM_V41_FUSE_TRANSITION: parts3 + finish3 in one launch -----------------
+#
+# Same grid and phase-1 code as _transition_parts3. Instead of a second launch,
+# CTAs take tickets on small per-device counters and the last arrival does the
+# work finish3 did, with finish3's arithmetic and summation order:
+#   * last of the GROUPS CTAs of (token, chunk): stores the updated residual
+#     chunk (every group has read the old one by then);
+#   * last of the CHUNKS group-0 CTAs of a token: sums csquares in order and
+#     writes the whole normalized FP16 collapse row;
+#   * last of the CHUNKS chunk completions of a token (MIX): the mixes and the
+#     Sinkhorn, i.e. finish3's chunk==0 block.
+# Each counter is reset by its last arrival, so it is zero between launches
+# (CUDA-graph replays included). Counters live outside any graph pool.
+
+_FUSE_TRANSITION = envs.VLLM_V41_FUSE_TRANSITION == "1"
+_FT_TOKENS = 8
+_FT_NORM_AT = _FT_TOKENS * CHUNKS  # per-(token, chunk) slots come first
+_FT_MIX_AT = _FT_NORM_AT + _FT_TOKENS
+_FT_SLOTS = _FT_MIX_AT + _FT_TOKENS
+# The interpreter runs programs one by one and has no inline PTX.
+_FT_FENCE = os.environ.get("TRITON_INTERPRET", "0") != "1"
+# Cap at parts3's 32 registers (sm_70: 16 CTAs/SM, so 6 x 20 x 8 = 960 CTAs
+# stay one wave); ptxas fits the finish paths in 32 without spills.
+_FT_MAXNREG = 32
+_FT_COUNTERS: dict = {}
+_FT_LOGGED = False
+_FT_CAPTURE_WARNED = False
+
+
+@triton.jit
+def _ft_fence(FENCE: tl.constexpr):
+    if FENCE:
+        tl.inline_asm_elementwise(
+            "fence.acq_rel.gpu; mov.u32 $0, 0;",
+            "=r",
+            [],
+            dtype=tl.int32,
+            is_pure=False,
+            pack=1,
+        )
+
+
+@triton.jit
+def _ft_arrive(counter, FENCE: tl.constexpr):
+    # Every thread releases its stores, then one ticket per CTA.
+    _ft_fence(FENCE)
+    tl.debug_barrier()
+    return tl.atomic_add(counter, 1, sem="acq_rel", scope="gpu")
+
+
+@triton.jit
+def _ft_take(counter, FENCE: tl.constexpr):
+    # Called by the last arrival: re-arm the counter and acquire.
+    tl.atomic_xchg(counter, 0, sem="relaxed", scope="gpu")
+    _ft_fence(FENCE)
+
+
+@triton.jit
+def _ft_store_residual(residual, n0, n1, n2, n3, t, col, H: tl.constexpr):
+    rb = residual + t * 4 * H
+    tl.store(rb + 0 * H + col, n0)
+    tl.store(rb + 1 * H + col, n1)
+    tl.store(rb + 2 * H + col, n2)
+    tl.store(rb + 3 * H + col, n3)
+
+
+@triton.jit
+def _ft_mix(
+    counters,
+    dots,
+    squares,
+    scale,
+    base,
+    pre,
+    post,
+    comb,
+    t,
+    H: tl.constexpr,
+    CHUNKS: tl.constexpr,
+    NORM_EPS: tl.constexpr,
+    HC_EPS: tl.constexpr,
+    ITERS: tl.constexpr,
+    MIX_AT: tl.constexpr,
+    FENCE: tl.constexpr,
+):
+    # One arrival per completed chunk of token t; the last runs finish3's MIX
+    # block (same order), reading other CTAs' partials through L2.
+    if _ft_arrive(counters + MIX_AT + t, FENCE) == CHUNKS - 1:
+        _ft_take(counters + MIX_AT + t, FENCE)
+        i = tl.arange(0, 4)
+        sq = tl.full((), 0, tl.float32)
+        for c in tl.static_range(CHUNKS):
+            sq += tl.load(squares + t * CHUNKS + c, cache_modifier=".cg")
+        rs = tl.rsqrt(sq / (4 * H) + NORM_EPS)
+        p = tl.zeros((4,), tl.float32)
+        q = tl.zeros((4,), tl.float32)
+        location = i[:, None] * 4 + i[None, :]
+        m = tl.zeros((4, 4), tl.float32)
+        for c in tl.static_range(CHUNKS):
+            row = dots + (t * CHUNKS + c) * 24
+            p += tl.load(row + i, cache_modifier=".cg")
+            q += tl.load(row + 4 + i, cache_modifier=".cg")
+            m += tl.load(row + 8 + location, cache_modifier=".cg")
+        p = p * rs * tl.load(scale) + tl.load(base + i)
+        q = q * rs * tl.load(scale + 1) + tl.load(base + 4 + i)
+        tl.store(pre + t * 4 + i, tl.sigmoid(p) + HC_EPS)
+        tl.store(post + t * 4 + i, 2.0 * tl.sigmoid(q))
+        value = m * rs * tl.load(scale + 2) + tl.load(base + 8 + location)
+        value = tl.exp(value - tl.max(value, 1)[:, None])
+        value = value / tl.sum(value, 1)[:, None] + HC_EPS
+        value = value / (tl.sum(value, 0)[None, :] + HC_EPS)
+        for _ in range(ITERS - 1):
+            value = value / (tl.sum(value, 1)[:, None] + HC_EPS)
+            value = value / (tl.sum(value, 0)[None, :] + HC_EPS)
+        tl.store(comb + t * 16 + location, value)
+
+
+@triton.jit
+def _transition_fused3(
+    residual,
+    y,
+    post_in,
+    comb_in,
+    fn,
+    cpre,
+    cbuf,
+    dots,
+    squares,
+    csquares,
+    counters,
+    norm,
+    out,
+    scale,
+    base,
+    pre,
+    post,
+    comb,
+    MIX: tl.constexpr,
+    H: tl.constexpr,
+    COLS: tl.constexpr,
+    CHUNKS: tl.constexpr,
+    ROWS: tl.constexpr,
+    GROUPS: tl.constexpr,
+    NORM_EPS: tl.constexpr,
+    HC_EPS: tl.constexpr,
+    ITERS: tl.constexpr,
+    NORM_AT: tl.constexpr,
+    MIX_AT: tl.constexpr,
+    FENCE: tl.constexpr,
+):
+    t, chunk, grp = tl.program_id(0), tl.program_id(1), tl.program_id(2)
+    col = chunk * COLS + tl.arange(0, COLS)
+    n0, n1, n2, n3 = _v3_new_residual(residual, y, post_in, comb_in, t, col, H)
+    # Phase 1: _transition_parts3, unchanged.
+    if grp == 0:
+        pc = cpre + t * 4
+        coll = (
+            n0 * tl.load(pc + 0)
+            + n1 * tl.load(pc + 1)
+            + n2 * tl.load(pc + 2)
+            + n3 * tl.load(pc + 3)
+        )
+        tl.store(cbuf + t * H + col, coll)
+        tl.store(csquares + t * CHUNKS + chunk, tl.sum(coll * coll, 0))
+        if MIX:
+            tl.store(
+                squares + t * CHUNKS + chunk,
+                tl.sum(n0 * n0 + n1 * n1 + n2 * n2 + n3 * n3, 0),
+            )
+    if MIX:
+        for i in tl.static_range(ROWS):
+            r = grp * ROWS + i
+            w = fn + r * 4 * H
+            d = (
+                tl.load(w + 0 * H + col) * n0
+                + tl.load(w + 1 * H + col) * n1
+                + tl.load(w + 2 * H + col) * n2
+                + tl.load(w + 3 * H + col) * n3
+            )
+            tl.store(dots + (t * CHUNKS + chunk) * 24 + r, tl.sum(d, 0))
+    # Residual chunk: written once every group has read the old values.
+    if GROUPS == 1:
+        _ft_store_residual(residual, n0, n1, n2, n3, t, col, H)
+        if MIX:
+            _ft_mix(
+                counters,
+                dots,
+                squares,
+                scale,
+                base,
+                pre,
+                post,
+                comb,
+                t,
+                H,
+                CHUNKS,
+                NORM_EPS,
+                HC_EPS,
+                ITERS,
+                MIX_AT,
+                FENCE,
+            )
+    else:
+        slot = counters + t * CHUNKS + chunk
+        if _ft_arrive(slot, FENCE) == GROUPS - 1:
+            _ft_take(slot, FENCE)
+            _ft_store_residual(residual, n0, n1, n2, n3, t, col, H)
+            if MIX:
+                _ft_mix(
+                    counters,
+                    dots,
+                    squares,
+                    scale,
+                    base,
+                    pre,
+                    post,
+                    comb,
+                    t,
+                    H,
+                    CHUNKS,
+                    NORM_EPS,
+                    HC_EPS,
+                    ITERS,
+                    MIX_AT,
+                    FENCE,
+                )
+    # Normalized collapse: finish3's sum order and expression, all chunks.
+    # (Nested on purpose: only group-0 CTAs may take a ticket.)
+    if grp == 0:  # noqa: SIM102
+        if _ft_arrive(counters + NORM_AT + t, FENCE) == CHUNKS - 1:
+            _ft_take(counters + NORM_AT + t, FENCE)
+            total = tl.full((), 0, tl.float32)
+            for c in tl.static_range(CHUNKS):
+                total += tl.load(csquares + t * CHUNKS + c, cache_modifier=".cg")
+            inv = tl.rsqrt(total / H + NORM_EPS)
+            for c in tl.static_range(CHUNKS):
+                cc = c * COLS + tl.arange(0, COLS)
+                v = tl.load(cbuf + t * H + cc, cache_modifier=".cg") * inv
+                v = v * tl.load(norm + cc)
+                tl.store(out + t * H + cc, v.to(tl.float16))
+
+
+def _ft_counters(device):
+    """Zeroed int32 tickets for one device, allocated outside graph capture."""
+    key = (device.type, device.index)
+    counters = _FT_COUNTERS.get(key)
+    if counters is None:
+        if device.type == "cuda" and torch.cuda.is_current_stream_capturing():
+            return None
+        counters = torch.zeros(_FT_SLOTS, dtype=torch.int32, device=device)
+        _FT_COUNTERS[key] = counters
+    return counters
+
+
+def _hc_transition_fused(
+    residual,
+    y,
+    post,
+    comb,
+    collapse_pre,
+    norm_weight,
+    fn,
+    scale,
+    base,
+    norm_eps,
+    hc_eps,
+    iters,
+):
+    global _FT_LOGGED, _FT_CAPTURE_WARNED
+    tokens = residual.shape[0]
+    device = residual.device
+    counters = _ft_counters(device)
+    if counters is None:
+        if not _FT_CAPTURE_WARNED:
+            _FT_CAPTURE_WARNED = True
+            logger.warning(
+                "VLLM_V41_FUSE_TRANSITION=1: first use is inside CUDA-graph "
+                "capture, so this graph keeps the two-kernel HC transition. "
+                "Run one eager decode step before capture to enable it."
+            )
+        return _hc_transition3(
+            residual,
+            y,
+            post,
+            comb,
+            collapse_pre,
+            norm_weight,
+            fn,
+            scale,
+            base,
+            norm_eps,
+            hc_eps,
+            iters,
+        )
+    mix = fn is not None
+    groups = _V3_GROUPS if mix else 1
+    if not _FT_LOGGED:
+        _FT_LOGGED = True
+        logger.info(
+            "VLLM_V41_FUSE_TRANSITION=1: HC transition parts3+finish3 fused "
+            "into one launch (last-arrival finish, groups=%d).",
+            _V3_GROUPS,
+        )
+    cbuf = torch.empty(tokens, H, dtype=torch.float32, device=device)
+    csq = torch.empty(tokens, CHUNKS, dtype=torch.float32, device=device)
+    if mix:
+        dots = torch.empty(tokens, CHUNKS, 24, dtype=torch.float32, device=device)
+        sq = torch.empty(tokens, CHUNKS, dtype=torch.float32, device=device)
+        pre = torch.empty(tokens, 4, dtype=torch.float32, device=device)
+        post_n = torch.empty_like(pre)
+        comb_n = torch.empty(tokens, 4, 4, dtype=torch.float32, device=device)
+    else:
+        dots = sq = pre = post_n = comb_n = csq
+    out = torch.empty(tokens, H, dtype=torch.float16, device=device)
+    _transition_fused3[(tokens, CHUNKS, groups)](
         residual,
         y,
         post,
@@ -937,23 +1356,7 @@ def _hc_transition3(
         dots,
         sq,
         csq,
-        MIX=mix,
-        H=H,
-        COLS=COLS,
-        CHUNKS=CHUNKS,
-        ROWS=24 // groups,
-        num_warps=4,
-        enable_fp_fusion=False,
-    )
-    _transition_finish3[(tokens, CHUNKS)](
-        residual,
-        y,
-        post,
-        comb,
-        dots,
-        sq,
-        csq,
-        cbuf,
+        counters,
         norm_weight,
         out,
         scale if mix else csq,
@@ -965,10 +1368,16 @@ def _hc_transition3(
         H=H,
         COLS=COLS,
         CHUNKS=CHUNKS,
+        ROWS=24 // groups,
+        GROUPS=groups,
         NORM_EPS=norm_eps,
         HC_EPS=hc_eps,
         ITERS=iters,
+        NORM_AT=_FT_NORM_AT,
+        MIX_AT=_FT_MIX_AT,
+        FENCE=_FT_FENCE,
         num_warps=4,
         enable_fp_fusion=False,
+        maxnreg=_FT_MAXNREG,
     )
     return out, ((pre, post_n, comb_n) if mix else None)

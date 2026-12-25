@@ -43,3 +43,7 @@ def short_rms_norm(x, weight, eps):
         enable_fp_fusion=False,
     )
     return output
+
+
+def short_rms_max_rows():
+    return 6

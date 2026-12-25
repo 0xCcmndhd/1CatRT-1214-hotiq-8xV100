@@ -22,6 +22,7 @@ from vllm.v1.kv_cache_interface import (
     MambaSpec,
     UniformTypeKVCacheSpecs,
 )
+from vllm.v1.core.sched.v41_multi_seq import WARMUP_REQUEST_PREFIX
 from vllm.v1.request import Request
 from vllm.v1.worker.gpu.model_runner import GPUModelRunner
 
@@ -104,6 +105,9 @@ def warmup_kernels(
     a decode step with all requests generating 1 + num_spec_steps tokens.
     """
     num_spec_steps = model_runner.num_speculative_steps
+    # VLLM_V41_MULTI_SEQ: the runner admits one request per step, and only
+    # with the scheduler's request->slot map (v41_multi_seq.py).
+    v41_multi_seq = getattr(model_runner, "v41_multi_seq", None)
     # Use 1 + num_spec_steps + 1 tokens so the prefill batch's per-request
     # query length exceeds decode_query_len (= 1 + num_spec_steps), preventing
     # it from being misclassified as a uniform decode batch.
@@ -156,10 +160,14 @@ def warmup_kernels(
             )
             if profile_idx:
                 num_reqs = min(num_reqs, 1)
+            if v41_multi_seq is not None:
+                num_reqs = min(num_reqs, 1)
             if num_reqs <= 0:
                 continue
 
-            req_ids = [f"_warmup_{profile_idx}_{i}_" for i in range(num_reqs)]
+            req_ids = [
+                f"{WARMUP_REQUEST_PREFIX}{profile_idx}_{i}_" for i in range(num_reqs)
+            ]
             next_block_id = 1
 
             def _alloc_blocks(num_blocks: int) -> list[int]:
@@ -187,6 +195,8 @@ def warmup_kernels(
             prefill_output.num_scheduled_tokens = {rid: prompt_len for rid in req_ids}
             prefill_output.total_num_scheduled_tokens = prompt_len * num_reqs
             prefill_output.num_common_prefix_blocks = [0] * num_kv_cache_groups
+            if v41_multi_seq is not None:
+                prefill_output.v41_slots = {req_ids[0]: 0}
             worker_execute_model(prefill_output)
 
             if not model_runner.is_pooling_model:
@@ -234,12 +244,16 @@ def warmup_kernels(
                     decode_output.num_scheduled_tokens.values()
                 )
                 decode_output.num_common_prefix_blocks = [0] * num_kv_cache_groups
+                if v41_multi_seq is not None:
+                    decode_output.v41_slots = {req_ids[0]: 0}
 
                 worker_execute_model(decode_output)
                 worker_sample_tokens(None)
 
             cleanup_output = SchedulerOutput.make_empty()
             cleanup_output.finished_req_ids = set(req_ids)
+            if v41_multi_seq is not None:
+                cleanup_output.v41_slots = {}
             worker_execute_model(cleanup_output)
     finally:
         model_runner.kv_connector.set_disabled(False)

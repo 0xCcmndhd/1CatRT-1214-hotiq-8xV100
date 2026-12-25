@@ -91,8 +91,237 @@ HANDSHAKE_TIMEOUT_MINS = 5
 _R = TypeVar("_R")  # Return type for collective_rpc
 
 
+V41_EMPTY_AHEAD_KNOB = "VLLM_V41_PP_EMPTY_AHEAD"
+V41_ANSWER_NO_SLEEP_KNOB = "VLLM_V41_PP_ANSWER_NO_SLEEP"
+
+
+def v41_loop_switch(knob: str) -> bool:
+    """A switch of the engine core's loop under pipeline parallelism: unset
+    or 0: the loop as it was; 1: on. Any other value refuses.
+
+    VLLM_V41_PP_EMPTY_AHEAD: an empty step no longer makes the loop wait for
+    the oldest queued step's answer while the queue has room and that oldest
+    step carries tokens (EngineCore.step_with_batch_queue).
+    VLLM_V41_PP_ANSWER_NO_SLEEP: the loop does not sleep its millisecond
+    after the iteration that took the answer of a step with tokens
+    (EngineCore._process_engine_step)."""
+    value = os.environ.get(knob, "0")
+    if value not in ("0", "1"):
+        raise ValueError(f"{knob} must be 0 or 1, got {value!r}")
+    return value == "1"
+
+
+V41_LOOP_STATS_KNOB = "VLLM_V41_PP_LOOP_STATS"
+
+
+def v41_loop_stats_every() -> int:
+    """VLLM_V41_PP_LOOP_STATS: unset or 0: off. N >= 1: the engine core logs
+    one line per N token-step answers that were followed by a step with
+    tokens (V41LoopStats). Anything else refuses."""
+    value = os.environ.get(V41_LOOP_STATS_KNOB, "0")
+    if not value.isdecimal():
+        raise ValueError(f"{V41_LOOP_STATS_KNOB} must be 0 or a count of answers, got {value!r}")
+    return int(value)
+
+
+class V41LoopStats:
+    """What the loop does between a token step's answer and the next step
+    with tokens it submits, counted in the engine core with no profiler.
+
+    Events, in the loop's own order: "answer" (the answer of a step with
+    tokens was taken), then any of "empty" (an empty step was submitted),
+    "sleep" (the loop slept its millisecond), "take" (a blocking draft take),
+    then "tokens" (a step with tokens was submitted): that closes one round.
+    Every ``every`` rounds one line: how many rounds had no empty step in
+    between (the request's spacing steps were all out before the answer),
+    the sleeps and takes in between, and the time from the answer to the
+    submission. With several requests a round is an answer and the next
+    token step of any request.
+
+    The line's second sentence is the round itself: for each of those rounds
+    the time from the answer before it to its own answer (answer to answer,
+    whatever lay between: the host path, the step's pass through the stages,
+    and an idle server or a prompt step where one fell in between, which the
+    median leaves aside). The very first answer has none before it, hence
+    "in K of N"."""
+
+    def __init__(self, every: int) -> None:
+        self.every = every
+        self.open_at: float | None = None
+        self.last_answer: float | None = None
+        self.round_ms: float | None = None
+        self._reset()
+
+    def _reset(self) -> None:
+        self.rounds = self.ahead = self.sleeps = self.takes = 0
+        self.total = 0.0
+        self.low, self.high = float("inf"), 0.0
+        self.in_empty = self.in_sleep = self.in_take = 0
+        self.round_values: list[float] = []
+
+    def _round_sentence(self) -> str:
+        values = sorted(self.round_values)
+        if not values:
+            return f" Round: none of these {self.rounds} answers had an answer before it."
+        half = len(values) // 2
+        median = values[half] if len(values) % 2 else (values[half - 1] + values[half]) / 2
+        return (
+            " Round, ms from the answer before to the answer, in "
+            f"{len(values)} of {self.rounds}: mean {sum(values) / len(values):.3f} "
+            f"min {values[0]:.3f} max {values[-1]:.3f} median {median:.3f}."
+        )
+
+    def event(self, event: str, now: float) -> None:
+        if event == "answer":
+            self.round_ms = (
+                None if self.last_answer is None else (now - self.last_answer) * 1000.0
+            )
+            self.last_answer = now
+            self.open_at = now
+            self.in_empty = self.in_sleep = self.in_take = 0
+            return
+        if self.open_at is None:
+            return
+        if event == "empty":
+            self.in_empty += 1
+        elif event == "sleep":
+            self.in_sleep += 1
+        elif event == "take":
+            self.in_take += 1
+        elif event == "tokens":
+            spent = (now - self.open_at) * 1000.0
+            self.open_at = None
+            self.rounds += 1
+            self.ahead += self.in_empty == 0
+            self.sleeps += self.in_sleep
+            self.takes += self.in_take
+            self.total += spent
+            self.low, self.high = min(self.low, spent), max(self.high, spent)
+            if self.round_ms is not None:
+                self.round_values.append(self.round_ms)
+                self.round_ms = None
+            if self.rounds >= self.every:
+                logger.info(
+                    "%s: %d answers each followed by a step with tokens: no "
+                    "empty step in between in %d of %d, sleeps in between %d, "
+                    "blocking draft takes in between %d; ms from the answer "
+                    "to that step's submission mean %.3f min %.3f max %.3f.%s",
+                    V41_LOOP_STATS_KNOB,
+                    self.rounds,
+                    self.ahead,
+                    self.rounds,
+                    self.sleeps,
+                    self.takes,
+                    self.total / self.rounds,
+                    self.low,
+                    self.high,
+                    self._round_sentence(),
+                )
+                self._reset()
+        else:
+            raise ValueError(f"unknown loop event {event!r}")
+
+
 class EngineCore:
     """Inner loop of vLLM's Engine."""
+
+    # VLLM_V41_PP_EMPTY_AHEAD and VLLM_V41_PP_ANSWER_NO_SLEEP (set in __init__
+    # by _init_v41_loop_switches); the class defaults keep an engine built
+    # without __init__ on the loop as it was.
+    _v41_empty_ahead: bool = False
+    _v41_empty_ahead_seen: bool = False
+    _v41_answer_no_sleep: bool = False
+    _v41_answer_no_sleep_seen: bool = False
+    _v41_token_step_answered: bool = False
+    # VLLM_V41_PP_LOOP_STATS=N (diagnostic; 0: off, nothing below is touched).
+    _v41_loop_stats_every: int = 0
+    _v41_loop_stats: "V41LoopStats | None" = None
+
+    def _v41_loop_event(self, event: str) -> None:
+        """VLLM_V41_PP_LOOP_STATS: one of the loop's events between a token
+        step's answer and the next step with tokens (see V41LoopStats)."""
+        stats = self._v41_loop_stats
+        if stats is not None:
+            stats.event(event, time.perf_counter())
+
+    def _init_v41_loop_switches(self) -> None:
+        """Read the two loop switches once the batch queue exists.
+
+        Under pipeline parallelism with Model Runner V2 a request's next step
+        is the pp_size-th call after its last (the scheduler's spacing rule:
+        the stages before the last take the sampled tokens from PPHandler's
+        ring, which counts execute_model calls, empty ones included). After a
+        step's answer the loop as it was needs two iterations before the
+        request's next step is with the workers, the first stage's cards idle
+        meanwhile: it sleeps a millisecond (no step with tokens was scheduled
+        in the iteration that waited for the answer), schedules the last
+        empty spacing call, takes the drafts by a blocking call to the
+        workers, sleeps another millisecond, and only then schedules the
+        request's step.
+
+        VLLM_V41_PP_EMPTY_AHEAD=1: every spacing call is submitted while the
+        step is in flight, so the first call after the answer is the request's
+        next step. The workers get the same calls in the same order; only the
+        time of submission changes.
+        VLLM_V41_PP_ANSWER_NO_SLEEP=1: no millisecond's sleep after the
+        iteration that took a token step's answer (the next iteration has work:
+        it schedules). Every other iteration sleeps as before.
+
+        A server a switch cannot act on does not start: fewer than three
+        pipeline stages for the first (a queue of two is full after one empty
+        call), no batch queue for the second, async scheduling for both
+        (another loop discipline)."""
+        self._v41_empty_ahead = self._v41_empty_ahead_seen = False
+        self._v41_answer_no_sleep = self._v41_answer_no_sleep_seen = False
+        self._v41_token_step_answered = False
+        ahead = v41_loop_switch(V41_EMPTY_AHEAD_KNOB)
+        no_sleep = v41_loop_switch(V41_ANSWER_NO_SLEEP_KNOB)
+        if ahead and (self.batch_queue is None or self.batch_queue_size < 3):
+            raise ValueError(
+                f"{V41_EMPTY_AHEAD_KNOB}=1 needs three or more pipeline stages "
+                f"(the batch queue holds {self.batch_queue_size} step(s))"
+            )
+        if no_sleep and self.batch_queue is None:
+            raise ValueError(
+                f"{V41_ANSWER_NO_SLEEP_KNOB}=1 needs pipeline parallelism (a batch queue)"
+            )
+        for knob, on in ((V41_EMPTY_AHEAD_KNOB, ahead), (V41_ANSWER_NO_SLEEP_KNOB, no_sleep)):
+            if on and self.async_scheduling:
+                raise ValueError(f"{knob}=1 needs sync scheduling (--no-async-scheduling)")
+        self._v41_empty_ahead = ahead
+        self._v41_answer_no_sleep = no_sleep
+        self._v41_loop_stats_every = v41_loop_stats_every()
+        self._v41_loop_stats = None
+        if self._v41_loop_stats_every:
+            if self.batch_queue is None:
+                raise ValueError(
+                    f"{V41_LOOP_STATS_KNOB} needs pipeline parallelism (a batch queue)"
+                )
+            self._v41_loop_stats = V41LoopStats(self._v41_loop_stats_every)
+            logger.info(
+                "%s=%d active (engine core, %d pipeline stages): one line per "
+                "%d token-step answers.",
+                V41_LOOP_STATS_KNOB,
+                self._v41_loop_stats_every,
+                self.batch_queue_size,
+                self._v41_loop_stats_every,
+            )
+        if ahead:
+            logger.info(
+                "%s=1 active (engine core, %d pipeline stages): an empty "
+                "spacing step is submitted while the request's step is in "
+                "flight, not after its answer.",
+                V41_EMPTY_AHEAD_KNOB,
+                self.batch_queue_size,
+            )
+        if no_sleep:
+            logger.info(
+                "%s=1 active (engine core, %d pipeline stages): no "
+                "millisecond's sleep after the loop iteration that took a "
+                "token step's answer.",
+                V41_ANSWER_NO_SLEEP_KNOB,
+                self.batch_queue_size,
+            )
 
     def __init__(
         self,
@@ -130,6 +359,7 @@ class EngineCore:
         # Setup KV Caches and update CacheConfig after profiling.
         kv_cache_config = self._initialize_kv_caches(vllm_config)
         self.structured_output_manager = StructuredOutputManager(vllm_config)
+        self._v41_store_boot(kv_cache_config)
 
         # Setup scheduler.
         Scheduler = vllm_config.scheduler_config.get_scheduler_cls()
@@ -223,6 +453,7 @@ class EngineCore:
             self.step if self.batch_queue is None else self.step_with_batch_queue
         )
         self.async_scheduling = vllm_config.scheduler_config.async_scheduling
+        self._init_v41_loop_switches()
 
         self.aborts_queue = queue.Queue[list[str]]()
 
@@ -240,6 +471,39 @@ class EngineCore:
         enable_envs_cache(exclude=engine_policy_aliases(vllm_config))
 
     @instrument(span_name="Prepare model")
+    def v41_store_admin(self, action: str, key: str | None) -> dict:
+        """VLLM_V41_STORE admin (item 5 M8): the API's /v41/store routes."""
+        return self.scheduler.v41_store_admin(action, key)
+
+    def _v41_store_boot(self, kv_cache_config) -> None:
+        """VLLM_V41_STORE, before the scheduler is built (imports nothing off):
+        the workers' nvfp4_8r tier digests for the fingerprint; then the boot
+        scan and the pinned RAM plan, made once, and every worker loading its
+        pieces of the planned pinned entries (item 5), before ready."""
+        from vllm.v1.core.sched.v41_multi_seq import store_requested
+
+        if not store_requested():
+            return
+        import time
+
+        from vllm.v1.core.sched import v41_store_files
+
+        reports = self.collective_rpc(v41_store_files.worker_tier_digest)
+        v41_store_files.set_tier_digests(v41_store_files.collect_tier_digests(reports))
+        began = time.perf_counter()
+        plan = v41_store_files.prepare_boot(self.vllm_config, kv_cache_config)
+        loaded = self.collective_rpc(v41_store_files.worker_load_pinned,
+                                     args=(plan.loads, plan.failures.directory,
+                                           plan.directory))
+        logger.info(
+            "VLLM_V41_STORE boot: %d pinned entries (%d chunks, %d B over all workers) loaded "
+            "into worker RAM in %.2f s (plan and checks included); per worker %s",
+            len(plan.pinned_in_ram), len(plan.loads), plan.ram_bytes,
+            time.perf_counter() - began,
+            ", ".join(f"{label} {n} chunks {b} B {s:.2f} s" for label, n, b, s in loaded),
+        )
+        v41_store_files.set_boot_plan(plan)
+
     def _initialize_kv_caches(self, vllm_config: VllmConfig) -> KVCacheConfig:
         start = time.time()
 
@@ -260,6 +524,12 @@ class EngineCore:
                 # much memory can be allocated for kv cache.
                 available_gpu_memory = self.model_executor.determine_available_memory()
                 self.available_gpu_memory_for_kv_cache = available_gpu_memory[0]
+                # The pool is the smallest one over the workers; only rank 0 logs
+                # its own figure, so name all of them.
+                logger.info(
+                    "Available KV cache memory per worker: %s",
+                    ", ".join(f"{m / 2**30:.2f} GiB" for m in available_gpu_memory),
+                )
         else:
             # Attention free models don't need memory for kv cache
             available_gpu_memory = [0] * len(kv_cache_specs)
@@ -534,7 +804,16 @@ class EngineCore:
         # When using async scheduling we can't get draft token ids in advance,
         # so we update draft token ids in the worker process and don't
         # need to update draft token ids here.
-        if not self.async_scheduling and self.use_spec_decode and model_executed:
+        # With a batch queue (pipeline parallelism) the drafts are taken in
+        # step_with_batch_queue once the step that produced them has been
+        # applied by update_from_output; taking them here could attach a
+        # later in-flight step's drafts before its sampled token is known.
+        if (
+            not self.async_scheduling
+            and self.use_spec_decode
+            and model_executed
+            and self.batch_queue is None
+        ):
             profile_ddtree_engine = (
                 os.getenv("VLLM_DFLASH_DDTREE_ENGINE_PROFILE", "0") == "1"
             )
@@ -567,6 +846,18 @@ class EngineCore:
                     draft_token_ids is not None,
                 )
 
+    def _v41_spacing_step_ahead(self, scheduler_output: SchedulerOutput) -> bool:
+        """VLLM_V41_PP_EMPTY_AHEAD: whether the empty step just queued lets
+        the loop schedule again instead of waiting for an answer: only when
+        the oldest queued step carries tokens (a request's step is in flight;
+        the caller adds that the queue has room and that step is unanswered).
+        Off, or for a step with tokens: False, the loop as it was."""
+        if not self._v41_empty_ahead or scheduler_output.total_num_scheduled_tokens:
+            return False
+        batch_queue = self.batch_queue
+        assert batch_queue is not None
+        return bool(batch_queue[-1][1].total_num_scheduled_tokens)
+
     def step_with_batch_queue(
         self,
     ) -> tuple[dict[int, EngineCoreOutputs] | None, bool]:
@@ -586,6 +877,7 @@ class EngineCore:
 
         batch_queue = self.batch_queue
         assert batch_queue is not None
+        self._v41_token_step_answered = False
 
         trace_enabled = self.vllm_config.observability_config.runtime_trace.async_cpu
         trace_step = self._sm70_async_cpu_trace_step
@@ -624,6 +916,10 @@ class EngineCore:
                     trace_execute_submit_ms = (
                         time.perf_counter() - trace_execute_t0
                     ) * 1000.0
+            if self._v41_loop_stats is not None:
+                self._v41_loop_event(
+                    "tokens" if scheduler_output.total_num_scheduled_tokens else "empty"
+                )
             if self.is_ec_consumer:
                 model_executed = scheduler_output.total_num_scheduled_tokens > 0
 
@@ -655,12 +951,24 @@ class EngineCore:
                 # Add this step's future to the queue.
                 batch_queue.appendleft((future, scheduler_output, exec_future))
                 if (
-                    model_executed
+                    (model_executed or self._v41_spacing_step_ahead(scheduler_output))
                     and len(batch_queue) < self.batch_queue_size
                     and not batch_queue[-1][0].done()
                 ):
                     # Don't block on next worker response unless the queue is full
                     # or there are no more requests to schedule.
+                    if not model_executed and not self._v41_empty_ahead_seen:
+                        # Reached only with VLLM_V41_PP_EMPTY_AHEAD=1.
+                        self._v41_empty_ahead_seen = True
+                        logger.info(
+                            "%s: first return to the scheduler after an empty "
+                            "step with a request's step in flight (queue %d of "
+                            "%d): the next spacing step goes out before the "
+                            "answer.",
+                            V41_EMPTY_AHEAD_KNOB,
+                            len(batch_queue),
+                            self.batch_queue_size,
+                        )
                     if trace_log:
                         logger.info(
                             "SM70 async cpu trace step=%d mode=enqueue_return "
@@ -701,6 +1009,12 @@ class EngineCore:
                 # call failed - raise that exception.
                 exec_model_fut.result()
                 raise RuntimeError("unexpected error")
+        # VLLM_V41_PP_ANSWER_NO_SLEEP reads this in _process_engine_step.
+        self._v41_token_step_answered = bool(
+            scheduler_output.total_num_scheduled_tokens
+        )
+        if self._v41_token_step_answered:
+            self._v41_loop_event("answer")
 
         # Before processing the model output, process any aborts that happened
         # during the model execution.
@@ -711,6 +1025,44 @@ class EngineCore:
         )
         if trace_log:
             trace_update_ms = (time.perf_counter() - trace_update_t0) * 1000.0
+        if model_output.v41_multi_seq_drafts is not None:
+            # VLLM_V41_MULTI_SEQ: the step's drafts came with its output. With
+            # requests interleaved, a later step of another request is always
+            # in flight, so the take below would never run (and its RPC would
+            # wait for that step).
+            self.scheduler.update_draft_token_ids(model_output.v41_multi_seq_drafts)
+        elif (
+            self.use_spec_decode
+            and not self.async_scheduling
+            and scheduler_output.total_num_scheduled_tokens
+            and getattr(self.scheduler, "v41_multi_seq", None) is not None
+        ):
+            # The worker attaches every token step's drafts when the knob is
+            # on. Without them the shared-slot take below would never run
+            # while another request's step is in flight, silently ending
+            # speculation, so refuse instead of falling back.
+            raise RuntimeError(
+                "VLLM_V41_MULTI_SEQ: a token-bearing step returned no "
+                "v41_multi_seq_drafts; the worker and engine disagree about "
+                "the multi-sequence path"
+            )
+        elif (
+            self.use_spec_decode
+            and not self.async_scheduling
+            and not deferred_scheduler_output
+            and not any(
+                queued.total_num_scheduled_tokens for _, queued, _ in batch_queue
+            )
+        ):
+            # No later step with tokens is in flight (empty steps neither run
+            # the drafter nor clear its drafts), so the worker's latest drafts
+            # belong to the step just applied, whose sampled token is now
+            # appended. A request scheduled with drafts but without that token
+            # would get fewer query rows than draft_len + 1.
+            self._v41_loop_event("take")
+            draft_token_ids = self.model_executor.take_draft_token_ids()
+            if draft_token_ids is not None:
+                self.scheduler.update_draft_token_ids(draft_token_ids)
 
         # NOTE(nick): We can either handle the deferred tasks here or save
         # in a field and do it immediately once step_with_batch_queue is
@@ -1477,7 +1829,19 @@ class EngineCoreProc(EngineCore):
         # (e.g. WAITING_FOR_REMOTE_KVS or delayed KV connector frees), yield
         # the GIL briefly to allow background transfer threads to make progress.
         if not model_executed and self.scheduler.has_requests():
-            time.sleep(0.001)
+            if self._v41_answer_no_sleep and self._v41_token_step_answered:
+                # VLLM_V41_PP_ANSWER_NO_SLEEP: this iteration took the answer
+                # of a step with tokens; the next one has work (it schedules).
+                if not self._v41_answer_no_sleep_seen:
+                    self._v41_answer_no_sleep_seen = True
+                    logger.info(
+                        "%s: first loop iteration that took a token step's "
+                        "answer and did not sleep.",
+                        V41_ANSWER_NO_SLEEP_KNOB,
+                    )
+            else:
+                self._v41_loop_event("sleep")
+                time.sleep(0.001)
 
         return model_executed
 

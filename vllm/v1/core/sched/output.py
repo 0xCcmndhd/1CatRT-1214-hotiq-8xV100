@@ -45,6 +45,10 @@ class NewRequestData:
     # Only used for v2 model runner.
     prefill_token_ids: list[int] | None = None
 
+    # VLLM_V41_STORE=1: the RestoreOp of a store hit (v41_store.py); None
+    # otherwise, and always with the store off.
+    v41_store_restore: object | None = None
+
     @classmethod
     def from_request(
         cls,
@@ -64,6 +68,7 @@ class NewRequestData:
             prompt_embeds=request.prompt_embeds,
             prompt_is_token_ids=request.prompt_is_token_ids,
             prefill_token_ids=prefill_token_ids,
+            v41_store_restore=request.v41_store_restore,
         )
 
     def __repr__(self) -> str:
@@ -252,10 +257,25 @@ class SchedulerOutput:
     # preventing stale NaN/data from corrupting attention or SSM computation.
     new_block_ids_to_zero: list[int] | None = None
 
+    # (source, destination) block IDs the worker copies after zeroing new
+    # blocks and before the forward pass: partial prefix-cache entries and
+    # their copy-on-write targets.
+    kv_block_copies: list[tuple[int, int]] | None = None
+
     # Exact Mamba ``align`` boundary-state sources offered to a KV connector:
     # {request_id: [(group_id, block_id, boundary_tokens), ...]}.
     # Scheduler-local; cleared after connector metadata is built.
     boundary_state_offloads: dict[str, list[tuple[int, int, int]]] | None = None
+
+    # VLLM_V41_MULTI_SEQ: {request_id: device-state slot} for the step's
+    # scheduled request (v41_multi_seq.py). None with the knob off.
+    v41_slots: dict[str, int] | None = None
+    # VLLM_V41_STORE=1: the step's store ops in order (DropOp, SaveOp,
+    # SkipSaveOp; v41_store.py). None with the store off.
+    v41_store_ops: tuple | None = None
+    # Single-request PP steps can still overlap other requests on other
+    # stages. Every rank must select the same wire format from this RPC.
+    v41_concurrent: bool = False
 
     @classmethod
     def make_empty(cls) -> "SchedulerOutput":

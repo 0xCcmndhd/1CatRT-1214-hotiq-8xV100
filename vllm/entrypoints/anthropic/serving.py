@@ -7,6 +7,7 @@
 
 import json
 import logging
+import os
 import time
 import uuid
 from collections.abc import AsyncGenerator
@@ -20,6 +21,7 @@ from vllm.entrypoints.anthropic.protocol import (
     AnthropicContextManagement,
     AnthropicCountTokensRequest,
     AnthropicCountTokensResponse,
+    AnthropicTokenizeResponse,
     AnthropicDelta,
     AnthropicError,
     AnthropicMessagesRequest,
@@ -53,16 +55,61 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+def _system_in_place_switch() -> bool:
+    """VLLM_V41_SYSTEM_IN_PLACE: where a system-role message that arrives after
+    the first user or assistant message goes.
+
+    0 (default, also unset): it is moved into the system block at the front of
+    the prompt, as before. Every token after the front then shifts, and a chat
+    that adds such a message reads its whole prompt again.
+    1: it stays where the client sent it (the DeepSeek-V4.1 encoding renders a
+    mid-conversation system message natively). The front of the prompt does not
+    change, so the cached prefix still matches.
+    Anything else refuses at import (the server does not start).
+    """
+    value = os.getenv("VLLM_V41_SYSTEM_IN_PLACE", "0") or "0"
+    if value not in ("0", "1"):
+        raise ValueError(f"VLLM_V41_SYSTEM_IN_PLACE must be 0 or 1, got {value!r}")
+    return value == "1"
+
+
+_SYSTEM_IN_PLACE = _system_in_place_switch()
+if _SYSTEM_IN_PLACE:
+    logger.info(
+        "VLLM_V41_SYSTEM_IN_PLACE=1 active: mid-chat system messages keep their place"
+    )
+
+
+def _system_text(content) -> str:
+    """Text of a system-role message, without Claude Code's per-request
+    attribution header (it defeats prefix caching)."""
+    if isinstance(content, str):
+        return content
+    return "".join(
+        block.text
+        for block in content
+        if block.type == "text"
+        and block.text
+        and not block.text.startswith("x-anthropic-billing-header")
+    )
+
+
 def wrap_data_with_event(data: str, event: str):
     return f"event: {event}\ndata: {data}\n\n"
 
 
-def _cache_usage_fields(usage: UsageInfo | None) -> dict[str, int]:
-    if usage is not None and usage.prompt_tokens_details is not None:
+def _input_usage_fields(usage: UsageInfo | None) -> dict[str, int]:
+    if usage is None:
+        return {"input_tokens": 0}
+
+    if usage.prompt_tokens_details is not None:
         cached_tokens = usage.prompt_tokens_details.cached_tokens
         if cached_tokens is not None:
-            return {"cache_read_input_tokens": cached_tokens}
-    return {}
+            return {
+                "input_tokens": usage.prompt_tokens - cached_tokens,
+                "cache_read_input_tokens": cached_tokens,
+            }
+    return {"input_tokens": usage.prompt_tokens}
 
 
 class AnthropicServingMessages(OpenAIServingChat):
@@ -167,9 +214,14 @@ class AnthropicServingMessages(OpenAIServingChat):
                             continue
                         system_parts.append(block.text)
 
-        # System messages embedded inside the messages array
+        # System messages embedded inside the messages array. With
+        # VLLM_V41_SYSTEM_IN_PLACE=1 only those before the first user or
+        # assistant message belong to the front; _convert_messages keeps the
+        # later ones where they are.
         for msg in anthropic_request.messages:
             if msg.role != "system":
+                if _SYSTEM_IN_PLACE:
+                    break
                 continue
             if isinstance(msg.content, str):
                 system_parts.append(msg.content)
@@ -188,9 +240,16 @@ class AnthropicServingMessages(OpenAIServingChat):
         cls, messages: list, openai_messages: list[dict[str, Any]]
     ) -> None:
         """Convert Anthropic messages to OpenAI format"""
+        seen_turn = False
         for msg in messages:
             if msg.role == "system":
+                # Leading system messages are already in the front block.
+                if _SYSTEM_IN_PLACE and seen_turn:
+                    text = _system_text(msg.content)
+                    if text:
+                        openai_messages.append({"role": "system", "content": text})
                 continue
+            seen_turn = True
 
             openai_msg: dict[str, Any] = {"role": msg.role}  # type: ignore
 
@@ -493,6 +552,7 @@ class AnthropicServingMessages(OpenAIServingChat):
         """
         if logger.isEnabledFor(logging.DEBUG):
             logger.debug("Received messages request %s", request.model_dump_json())
+        self._refuse_dropped_fields(request)
         chat_req = self._convert_anthropic_to_openai_request(request)
         if logger.isEnabledFor(logging.DEBUG):
             logger.debug("Convert to OpenAI request %s", chat_req.model_dump_json())
@@ -515,9 +575,8 @@ class AnthropicServingMessages(OpenAIServingChat):
             content=[],
             model=generator.model,
             usage=AnthropicUsage(
-                input_tokens=generator.usage.prompt_tokens,
                 output_tokens=generator.usage.completion_tokens,
-                **_cache_usage_fields(generator.usage),
+                **_input_usage_fields(generator.usage),
             ),
             kv_transfer_params=generator.kv_transfer_params,
         )
@@ -670,11 +729,8 @@ class AnthropicServingMessages(OpenAIServingChat):
                                     stop_reason=None,
                                     stop_sequence=None,
                                     usage=AnthropicUsage(
-                                        input_tokens=origin_chunk.usage.prompt_tokens
-                                        if origin_chunk.usage
-                                        else 0,
                                         output_tokens=0,
-                                        **_cache_usage_fields(origin_chunk.usage),
+                                        **_input_usage_fields(origin_chunk.usage),
                                     ),
                                 ),
                             )
@@ -694,13 +750,10 @@ class AnthropicServingMessages(OpenAIServingChat):
                                 type="message_delta",
                                 delta=AnthropicDelta(stop_reason=stop_reason),
                                 usage=AnthropicUsage(
-                                    input_tokens=origin_chunk.usage.prompt_tokens
-                                    if origin_chunk.usage
-                                    else 0,
                                     output_tokens=origin_chunk.usage.completion_tokens
                                     if origin_chunk.usage
                                     else 0,
-                                    **_cache_usage_fields(origin_chunk.usage),
+                                    **_input_usage_fields(origin_chunk.usage),
                                 ),
                             )
                             data = chunk.model_dump_json(exclude_unset=True)
@@ -890,3 +943,46 @@ class AnthropicServingMessages(OpenAIServingChat):
         )
 
         return response
+
+    @staticmethod
+    def _refuse_dropped_fields(request: AnthropicMessagesRequest) -> None:
+        """/v1/messages passes neither ``vllm_xargs`` nor ``cache_salt`` to the engine.
+        A body that carries one is refused (400), so a call that needs it cannot be
+        answered as if it had taken effect; /v1/completions takes both."""
+        for name in ("vllm_xargs", "cache_salt"):
+            if getattr(request, name) is not None:
+                raise ValueError(
+                    f"/v1/messages does not take {name}: it would have no effect here. "
+                    "Send it on /v1/completions (with the ids of /v1/messages/tokenize)."
+                )
+
+    async def tokenize_messages(
+        self,
+        request: AnthropicMessagesRequest,
+    ) -> AnthropicTokenizeResponse | ErrorResponse:
+        """POST /v1/messages/tokenize: the prompt token ids ``create_messages`` would
+        hand the engine for this body. The same two calls it makes before it generates
+        (the conversion, then ``render_chat_request`` on the converted request), so a
+        client that warms a prefix from these ids warms what its chats will send.
+        Nothing is generated and no engine slot is taken."""
+        self._refuse_dropped_fields(request)
+        chat_req = self._convert_anthropic_to_openai_request(request)
+        result = await self.render_chat_request(chat_req)
+        if isinstance(result, ErrorResponse):
+            return result
+
+        _, engine_inputs = result
+        if len(engine_inputs) != 1:
+            raise ValueError(
+                f"the body renders {len(engine_inputs)} prompts; /v1/messages/tokenize "
+                "answers for exactly one"
+            )
+        token_ids = self._extract_prompt_components(engine_inputs[0]).token_ids
+        if token_ids is None:
+            raise ValueError("the rendered prompt carries no token ids")
+        ids = list(token_ids)
+        return AnthropicTokenizeResponse(
+            ids=ids,
+            count=len(ids),
+            max_model_len=self.model_config.max_model_len,
+        )

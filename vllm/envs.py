@@ -14,6 +14,72 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 from vllm.envs_metadata import bind_env_names, env_var, warn_deprecated_once
 
 if TYPE_CHECKING:
+    VLLM_V41_PROMPT_CACHE: str = "0"
+    VLLM_V41_PP_CONTROL_AHEAD: bool = True
+    VLLM_V41_PP_HOSTGAP_TIMING: bool = False
+    VLLM_V41_PP_ALIGN_BURSTS: bool = False
+    VLLM_V41_PP_GATHER6: bool = False
+    VLLM_V41_ATTN_HOT_DECODE: bool = False
+    VLLM_V41_ATTN_HOT_TAIL: bool = False
+    VLLM_V41_ATTN_PREFILL_IDS: bool = False
+    VLLM_V41_ATTN_PREP_DECODE: bool = False
+    VLLM_V41_ATTN_POST_DECODE: bool = False
+    VLLM_V41_ATTN_POST_PREFILL: bool = False
+    VLLM_V41_HC6_PARTS: bool = False
+    VLLM_V41_PUSH_HC6: bool = False
+    VLLM_V41_HC6_FINISH: bool = False
+    VLLM_V41_HC_PREFILL_PROJECT: bool = False
+    VLLM_V41_ENGRAM_DMA: bool = False
+    VLLM_V41_ENGRAM_UNPACK: bool = False
+    VLLM_V41_EXPERT_W2_K80: bool = False
+    VLLM_V41_INDEX_ROWS: bool = False
+    VLLM_V41_HC_ROWS: bool = False
+    VLLM_V41_GATE_ROWS: bool = False
+    VLLM_V41_QKV_ROWS: bool = False
+    VLLM_V41_C2_ROWS: bool = False
+    VLLM_V41_HC_PREFILL_MIX: bool = False
+    VLLM_V41_INDEX_SELECT: bool = False
+    VLLM_V41_INDEX_SELECT_WIDE: bool = False
+    VLLM_V41_SCORE6: bool = False
+    VLLM_V41_INDEX_PREFILL: bool = False
+    VLLM_V41_SCORE_PUSH6: bool = False
+    VLLM_V41_PREP_SIDE6: bool = False
+    VLLM_V41_TILE_KV6: bool = False
+    VLLM_V41_ATTN_QK6: bool = False
+    VLLM_V41_ATTN_PV_DECODE: bool = False
+    VLLM_V41_INDEX_WARP: bool = False
+    VLLM_V41_INDEX_SPARSE: bool = False
+    VLLM_V41_SCORE_PREFILL: bool = False
+    VLLM_V41_SCORE_PAIRS: bool = False
+    VLLM_V41_ATTN_PACKED_PREFILL: bool = False
+    VLLM_V41_ATTN_LAST60: bool = False
+    VLLM_V41_ATTN_WARP_PASS: bool = False
+    VLLM_V41_ATTN_BANKS: bool = False
+    VLLM_V41_GATE6: bool = False
+    VLLM_V41_GROUP6: bool = False
+    VLLM_V41_GROUP_PREFILL: bool = False
+    VLLM_V41_EXPERT_DECODE: bool = False
+    VLLM_V41_EXPERT6_W13: bool = False
+    VLLM_V41_EXPERT6_W2: bool = False
+    VLLM_V41_QKV6: bool = False
+    VLLM_V41_QB6: bool = False
+    VLLM_V41_WOB6: bool = False
+    VLLM_V41_SWIGLU6: bool = False
+    VLLM_V41_SWIGLU_TAIL: bool = False
+    VLLM_V41_RETRY_QKV6: bool = False
+    VLLM_V41_RETRY_GATE6: bool = False
+    VLLM_V41_SHARED6: bool = False
+    VLLM_V41_QB6_XOR: bool = False
+    VLLM_V41_WOB6_XOR: bool = False
+    VLLM_V41_WOA6: bool = False
+    VLLM_V41_ROUTE6: bool = False
+    VLLM_V41_EXPERT_PANELS: bool = False
+    VLLM_V41_EXPERT_W13_K64: bool = False
+    VLLM_V41_EXPERT_REDUCE_PREFILL: bool = False
+    VLLM_V41_EXPERT_INTER_FULL: bool = False
+    VLLM_V41_EXPERT_PREFILL: bool = False
+    VLLM_V41_DETOK_TAIL: bool = False
+    VLLM_V41_ENCODING_1214: bool = False
     VLLM_SM70_DEBUG: set[str] = set()
     VLLM_SM70_E4M3_LONG_ATTENTION: str | None = None
     VLLM_CPU_CI_ENV: str | None = None
@@ -431,6 +497,7 @@ if TYPE_CHECKING:
     VLLM_SM70_TP4_PUSH_ALLREDUCE_QWEN38_BATCH: bool = True
     VLLM_SM70_TP4_PUSH_ALLREDUCE_SUM2_M1: bool = True
     VLLM_SM70_TP4_PUSH_ALLREDUCE_SMALL_MESSAGES: bool = True
+    VLLM_V41_SUM2_PUSH_ANY: bool = False
     VLLM_QWEN4EXP_QSA_E4M3_STRICT_SCALES: bool = False
     VLLM_SM70_CUSTOM_AR_LIBRARY: str | None = None
     VLLM_SM70_TOP1_CUSTOM_AR: bool = True
@@ -447,25 +514,37 @@ if TYPE_CHECKING:
     VLLM_SM70_ASYNC_CPU_TRACE_EVERY: int = 16
     VLLM_TP_ALLREDUCE_TRACE: bool = False
     VLLM_EXPERT_CACHE_MEMLOG: bool = False
-    VLLM_INPLACE_AR_MIN: str = "4194304"
+    VLLM_V41_TP_EXACT_SUM: bool = False
+    VLLM_INPLACE_AR_MIN: str = "0"
     VLLM_PYNCCL_ALLGATHER: str = "1"
     VLLM_V41_ATTN_TIMING: str = "0"
     VLLM_V41_MARKOV_FUSED: str | None = None
+    VLLM_V41_MARKOV_SHARD: str = "0"
     VLLM_SM70_MXFP4_GROUPED_ANY: str | None = None
     VLLM_V41K_LIB: str | None = None
     VLLM_V41_ACT_PROGRAMS: str = "1024"
     VLLM_V41_ASYNC: str = "0"
+    VLLM_V41_ASYNC_EOR_GUARD: str = "0"
     VLLM_V41_ASYNC_EVICT: str | None = None
     VLLM_V41_ATTN_FUSED: str = "1"
     VLLM_V41_COL_B: str = "2"
     VLLM_V41_COL_BLOCK: str = "256"
     VLLM_V41_COL_PROJ: str = "0"
     VLLM_V41_COL_W: str = "4"
+    VLLM_V41_COUPLED_DRAFT_TEMP: str = "0.5"
+    VLLM_V41_COUPLED_TRACE: str = ""
+    VLLM_V41_COUPLED_DRAFTS: str = "0"
+    VLLM_V41_COUPLED_SHARD: str = "0"
+    VLLM_V41_COUPLED_SHARD_CHECK: str = "0"
+    VLLM_V41_COUPLED_LOCAL: str = "0"
+    VLLM_V41_COUPLED_LOCAL_CHECK: str = "0"
     VLLM_V41_COORD_DEBUG: str | None = None
     VLLM_V41_DENSE_TM: str = "1"
     VLLM_V41_DMA_DEBUG: str | None = None
     VLLM_V41_DMA_DEMAND: str | None = None
     VLLM_V41_DMV_CTAS: str = "80"
+    VLLM_V41_DMV_X: str = "0"
+    VLLM_V41_DMV_X_CONFIG: str = ""
     VLLM_V41_DOWN_ROWS: str = "0"
     VLLM_V41_EM: str = "1"
     VLLM_V41_EM5: str = "1"
@@ -474,12 +553,17 @@ if TYPE_CHECKING:
     VLLM_V41_EMPTY_CACHE_TOKENS: str = "2048"
     VLLM_V41_ENGRAM_READERS: str | None = None
     VLLM_V41_EXACT_GEMM: str = "0"
+    VLLM_V41_EXPERT_FAST: str = "0"
     VLLM_V41_EXPERT_FAST_HIT: str = "1"
     VLLM_V41_FP8_GEMV: str = "1"
     VLLM_V41_FREE_SLOTS: str | None = None
     VLLM_V41_FUSED_SPARSE: str = "0"
     VLLM_V41_FUSED_SPARSE_MIN: str = "64"
+    VLLM_V41_FUSE_ATTN_POST: str = "0"
+    VLLM_V41_FUSE_ATTN_PREP: str = "0"
+    VLLM_V41_FUSE_TRANSITION: str = "0"
     VLLM_V41_GATE_BF16: str = "1"
+    VLLM_V41_GATE_COLS: str = "0"
     VLLM_V41_GATHER_WPD: str | None = None
     VLLM_V41_HC_COLS: str = "32"
     VLLM_V41_HC_CUDA: str = "0"
@@ -491,24 +575,52 @@ if TYPE_CHECKING:
     VLLM_V41_HC_V3: str = "1"
     VLLM_V41_HC_V3_GROUPS: str = "8"
     VLLM_V41_HC_WINDOW: str = "2048"
+    VLLM_V41_MHC_PREFILL: str = "1"
+    VLLM_V41_MHC_LIB: str | None = None
+    VLLM_V41_HOT_REFILL: str = "1"
     VLLM_V41_HITLOG_RELAXED: str = "1"
     VLLM_V41_INDEX_DECODE_BLOCKS: str = "8"
+    VLLM_V41_INDEX_OVERLAP: str = "0"
+    VLLM_V41_INDEX_REDUCE: str = "0"
     VLLM_V41_INDEX_TILE_MB: str = "64"
     VLLM_V41_INDEX_TOPK: str = "1"
     VLLM_V41_JOB_EVENTS: str | None = None
+    VLLM_V41_ENGRAM_GATHER_ROWS: str = "0"
+    VLLM_V41_PREFILL_SCRATCH_REUSE: str = "0"
+    VLLM_V41_PREFILL_WOA_BATCHED: str = "0"
     VLLM_V41_KV_HOT_POSITIONS: str = "32768"
     VLLM_V41_MAX_LEN: str = "16384"
     VLLM_V41_MISS_HIST: str = "0"
+    VLLM_V41_MULTI_SEQ: str = "0"
+    VLLM_V41_MULTI_SEQ_SINGLE_PREFILL_BUDGET: str = "0"
+    VLLM_V41_MULTI_SEQ_DECODE_TURNS: str = "16"
+    VLLM_V41_MULTI_SEQ_PREFILL_BURST: str = "2"
+    VLLM_V41_MULTI_SEQ_PREFILL_CHUNK: str = "0"
     VLLM_V41_PACKED_KV: str | None = None
+    VLLM_V41_PLAN_FUSE: str = "0"
     VLLM_V41_PLAN_STATS: str | None = None
+    VLLM_V41_PP_BOUNDARY_SIM: str | None = None
+    VLLM_V41_PP_KEEP_BATCH: str = "0"
     VLLM_V41_PRED_STATS: str = "0"
     VLLM_V41_PREFETCH: str = "0"
     VLLM_V41_PREFETCH_EVAL: str | None = None
+    VLLM_V41_PREFILL_IQ_GEMM: str = "0"
+    VLLM_V41_PREFILL_IQ_TILES: str = "1,1,1,1,1,1"
+    VLLM_V41_PREFILL_IQ_GRID: str = "160"
+    VLLM_V41_PREFILL_IQ_OBSERVE: str = "0"
     VLLM_V41_PREFILL_DMA: str = "1"
     VLLM_V41_PREFILL_GROUP: str | None = None
+    VLLM_V41_PREFILL_SKIP_ROWS: str = "0"
     VLLM_V41_PREFILL_TIMING: str = "0"
+    VLLM_V41_PRUNE_MIN_K: str = "3"
+    VLLM_V41_PRUNE_MIN_W: str = "0"
+    VLLM_V41_PRUNE_RENORM: str = "kept"
+    VLLM_V41_PRUNE_TOPP: str = "0"
+    VLLM_V41_RING_REACH: str = "124"
     VLLM_V41_ROUTED_PREFILL_MAX: str = "1536"
     VLLM_V41_ROUTER_FUSED: str = "1"
+    VLLM_V41_ROUTE_FAST: str = "0"
+    VLLM_V41_ROUTE_WARPS: str = "1"
     VLLM_V41_ROUTE_TRACE: str | None = None
     VLLM_V41_ROWS_TILE: str = "4,8"
     VLLM_V41_SESSION_PREFIX: str = "0"
@@ -1047,6 +1159,7 @@ if TYPE_CHECKING:
     VLLM_QWEN4EXP_PLE_HOST_RESERVE_GIB: float | None = None
     VLLM_LOG_MODEL_INSPECTION: bool = False
     VLLM_DEBUG_MFU_METRICS: bool = False
+    VLLM_WEIGHT_LOAD_MAX_SPLIT_SCOPE: bool = True
     VLLM_WEIGHT_OFFLOADING_DISABLE_PIN_MEMORY: bool = False
     VLLM_WEIGHT_OFFLOADING_DISABLE_UVA: bool = False
     VLLM_DISABLE_LOG_LOGO: bool = False
@@ -1435,7 +1548,696 @@ def _resolve_rust_frontend_path() -> str | None:
     return raw
 
 
+def _get_weight_load_max_split_scope() -> bool:
+    override = os.getenv("VLLM_WEIGHT_LOAD_MAX_SPLIT_SCOPE")
+    if override is not None:
+        return override != "0"
+    config = os.environ.get(
+        "PYTORCH_CUDA_ALLOC_CONF", os.environ.get("PYTORCH_ALLOC_CONF", "")
+    )
+    expandable = False
+    for option in config.split(","):
+        name, _, value = option.partition(":")
+        if name.strip() == "expandable_segments":
+            expandable = value.strip() == "True"
+    return not expandable
+
+
 environment_variables: dict[str, Callable[[], Any]] = {
+    "VLLM_V41_PROMPT_CACHE": env_var(
+        lambda: env_with_choices("VLLM_V41_PROMPT_CACHE", "0", ["0", "1", "2"])(),
+        description="Borrow free V4.1 KV pages for restored prompt weights.",
+        category="experimental",
+        declared_default="0",
+        effective_default="0",
+        automatic_conditions=(),
+        acceleration_paths=("DeepSeek V4.1 eager prompt",),
+        user_visible=False,
+    ),
+    "VLLM_V41_PP_CONTROL_AHEAD": env_var(
+        lambda: env_with_choices("VLLM_V41_PP_CONTROL_AHEAD", "1", ["0", "1"])()
+        == "1",
+        description="Submit the lean PP control record before the local forward.",
+        category="experimental",
+        declared_default="True",
+        effective_default="True",
+        automatic_conditions=(),
+        acceleration_paths=("DeepSeek V4.1 lean PP hand-off",),
+        user_visible=False,
+    ),
+    "VLLM_V41_PP_HOSTGAP_TIMING": env_var(
+        lambda: env_with_choices("VLLM_V41_PP_HOSTGAP_TIMING", "0", ["0", "1"])()
+        == "1",
+        description="Log aggregate V4.1 lean PP hand-off host timings.",
+        category="experimental",
+        declared_default="False",
+        effective_default="False",
+        automatic_conditions=(),
+        acceleration_paths=("DeepSeek V4.1 lean PP hand-off",),
+        user_visible=False,
+    ),
+    "VLLM_V41_PP_ALIGN_BURSTS": env_var(
+        lambda: env_with_choices("VLLM_V41_PP_ALIGN_BURSTS", "0", ["0", "1"])()
+        == "1",
+        description="Align nearby V4.1 prompt reads in groups of two to four.",
+        category="experimental",
+        declared_default="False",
+        effective_default="False",
+        automatic_conditions=(),
+        acceleration_paths=("DeepSeek V4.1 PP3 scheduler",),
+        user_visible=False,
+    ),
+    "VLLM_V41_PP_GATHER6": env_var(
+        lambda: env_with_choices("VLLM_V41_PP_GATHER6", "0", ["0", "1"])() == "1",
+        description="Pack six-row transfers between the last two V4.1 stages.",
+        category="experimental",
+        declared_default="False",
+        effective_default="False",
+        automatic_conditions=(),
+        acceleration_paths=("DeepSeek V4.1 lean PP hand-off",),
+        user_visible=False,
+    ),
+    "VLLM_V41_EXPERT6_W13": env_var(
+        lambda: env_with_choices("VLLM_V41_EXPERT6_W13", "0", ["0", "1"])() == "1",
+        description="Use paired scales and eight K slices for six-row W13.",
+        category="experimental",
+        declared_default="False",
+        effective_default="False",
+        automatic_conditions=(),
+        acceleration_paths=("DeepSeek V4.1 V100 projections and routing",),
+        user_visible=False,
+    ),
+    "VLLM_V41_EXPERT6_W2": env_var(
+        lambda: env_with_choices("VLLM_V41_EXPERT6_W2", "0", ["0", "1"])() == "1",
+        description="Use two column tiles with three scale loads for six-row W2.",
+        category="experimental",
+        declared_default="False",
+        effective_default="False",
+        automatic_conditions=(),
+        acceleration_paths=("DeepSeek V4.1 V100 projections and routing",),
+        user_visible=False,
+    ),
+    "VLLM_V41_QKV6": env_var(
+        lambda: env_with_choices("VLLM_V41_QKV6", "0", ["0", "1"])() == "1",
+        description="Fuse input staging for six-row Q8 query and KV projections.",
+        category="experimental",
+        declared_default="False",
+        effective_default="False",
+        automatic_conditions=(),
+        acceleration_paths=("DeepSeek V4.1 V100 projections and routing",),
+        user_visible=False,
+    ),
+    "VLLM_V41_QB6": env_var(
+        lambda: env_with_choices("VLLM_V41_QB6", "0", ["0", "1"])() == "1",
+        description="Use row-wise input staging for six-row Q5 query expansion.",
+        category="experimental",
+        declared_default="False",
+        effective_default="False",
+        automatic_conditions=(),
+        acceleration_paths=("DeepSeek V4.1 V100 projections and routing",),
+        user_visible=False,
+    ),
+    "VLLM_V41_WOB6": env_var(
+        lambda: env_with_choices("VLLM_V41_WOB6", "0", ["0", "1"])() == "1",
+        description="Pipeline six-row Q5 attention output loads and accumulation.",
+        category="experimental",
+        declared_default="False",
+        effective_default="False",
+        automatic_conditions=(),
+        acceleration_paths=("DeepSeek V4.1 V100 projections and routing",),
+        user_visible=False,
+    ),
+    "VLLM_V41_SWIGLU6": env_var(
+        lambda: env_with_choices("VLLM_V41_SWIGLU6", "0", ["0", "1"])() == "1",
+        description="Evaluate routed expert SwiGLU in channel pairs at six rows.",
+        category="experimental",
+        declared_default="False",
+        effective_default="False",
+        automatic_conditions=(),
+        acceleration_paths=("DeepSeek V4.1 V100 projections and routing",),
+        user_visible=False,
+    ),
+    "VLLM_V41_SWIGLU_TAIL": env_var(
+        lambda: env_with_choices("VLLM_V41_SWIGLU_TAIL", "0", ["0", "1"])() == "1",
+        description="Evaluate routed expert SwiGLU in channel pairs for 7 to 36 prompt rows.",
+        category="experimental",
+        declared_default="False",
+        effective_default="False",
+        automatic_conditions=(),
+        acceleration_paths=("DeepSeek V4.1 V100 projections and routing",),
+        user_visible=False,
+    ),
+    "VLLM_V41_RETRY_QKV6": env_var(
+        lambda: env_with_choices("VLLM_V41_RETRY_QKV6", "0", ["0", "1"])() == "1",
+        description="Use the six-row Q8 projection with a bank-aligned activation tile.",
+        category="experimental",
+        declared_default="False",
+        effective_default="False",
+        automatic_conditions=(),
+        acceleration_paths=("DeepSeek V4.1 V100 projections and routing",),
+        user_visible=False,
+    ),
+    "VLLM_V41_RETRY_GATE6": env_var(
+        lambda: env_with_choices("VLLM_V41_RETRY_GATE6", "0", ["0", "1"])() == "1",
+        description="Reuse BF16 gate operands and preserve the five exact partial sums.",
+        category="experimental",
+        declared_default="False",
+        effective_default="False",
+        automatic_conditions=(),
+        acceleration_paths=("DeepSeek V4.1 V100 projections and routing",),
+        user_visible=False,
+    ),
+    "VLLM_V41_SHARED6": env_var(
+        lambda: env_with_choices("VLLM_V41_SHARED6", "0", ["0", "1"])() == "1",
+        description="Use the two-split Q5_K shared gate and up path for six rows.",
+        category="experimental",
+        declared_default="False",
+        effective_default="False",
+        automatic_conditions=(),
+        acceleration_paths=("DeepSeek V4.1 V100 projections and routing",),
+        user_visible=False,
+    ),
+    "VLLM_V41_QB6_XOR": env_var(
+        lambda: env_with_choices("VLLM_V41_QB6_XOR", "0", ["0", "1"])() == "1",
+        description="Steer activation writes across banks in the six-row q_b kernel.",
+        category="experimental",
+        declared_default="False",
+        effective_default="False",
+        automatic_conditions=(),
+        acceleration_paths=("DeepSeek V4.1 V100 projections and routing",),
+        user_visible=False,
+    ),
+    "VLLM_V41_WOB6_XOR": env_var(
+        lambda: env_with_choices("VLLM_V41_WOB6_XOR", "0", ["0", "1"])() == "1",
+        description="Steer activation writes across banks in the six-row wo_b kernel.",
+        category="experimental",
+        declared_default="False",
+        effective_default="False",
+        automatic_conditions=(),
+        acceleration_paths=("DeepSeek V4.1 V100 projections and routing",),
+        user_visible=False,
+    ),
+    "VLLM_V41_WOA6": env_var(
+        lambda: env_with_choices("VLLM_V41_WOA6", "0", ["0", "1"])() == "1",
+        description="Reduce both six-row wo_a splits in one block for each output tile.",
+        category="experimental",
+        declared_default="False",
+        effective_default="False",
+        automatic_conditions=(),
+        acceleration_paths=("DeepSeek V4.1 V100 projections and routing",),
+        user_visible=False,
+    ),
+    "VLLM_V41_ROUTE6": env_var(
+        lambda: env_with_choices("VLLM_V41_ROUTE6", "0", ["0", "1"])() == "1",
+        description="Recover the six selected unbiased scores together for six-row fast routing.",
+        category="experimental",
+        declared_default="False",
+        effective_default="False",
+        automatic_conditions=(),
+        acceleration_paths=("DeepSeek V4.1 V100 projections and routing",),
+        user_visible=False,
+    ),
+    "VLLM_V41_EXPERT_PANELS": env_var(
+        lambda: env_with_choices("VLLM_V41_EXPERT_PANELS", "0", ["0", "1"])() == "1",
+        description="Use adaptive packed576 expert panels on prefill batches of 192 to 4096 rows.",
+        category="experimental",
+        declared_default="False",
+        effective_default="False",
+        automatic_conditions=(),
+        acceleration_paths=("DeepSeek V4.1 V100 projections and routing",),
+        user_visible=False,
+    ),
+    "VLLM_V41_EXPERT_W13_K64": env_var(
+        lambda: env_with_choices("VLLM_V41_EXPERT_W13_K64", "0", ["0", "1"])() == "1",
+        description="Use K64 packed576 W13 panels on prefill batches of 192 to 4096 rows.",
+        category="experimental",
+        declared_default="False",
+        effective_default="False",
+        automatic_conditions=(),
+        acceleration_paths=("DeepSeek V4.1 V100 projections and routing",),
+        user_visible=False,
+    ),
+    "VLLM_V41_EXPERT_REDUCE_PREFILL": env_var(
+        lambda: env_with_choices("VLLM_V41_EXPERT_REDUCE_PREFILL", "0", ["0", "1"])() == "1",
+        description="Sum six expert routes with ordered FP32 operations on 1024 to 4096 prefill rows.",
+        category="experimental",
+        declared_default="False",
+        effective_default="False",
+        automatic_conditions=(),
+        acceleration_paths=("DeepSeek V4.1 V100 projections and routing",),
+        user_visible=False,
+    ),
+    "VLLM_V41_EXPERT_INTER_FULL": env_var(
+        lambda: env_with_choices("VLLM_V41_EXPERT_INTER_FULL", "0", ["0", "1"])() == "1",
+        description="Skip the initial zero fill of fully overwritten packed576 prefill activations.",
+        category="experimental",
+        declared_default="False",
+        effective_default="False",
+        automatic_conditions=(),
+        acceleration_paths=("DeepSeek V4.1 V100 projections and routing",),
+        user_visible=False,
+    ),
+    "VLLM_V41_EXPERT_PREFILL": env_var(
+        lambda: env_with_choices("VLLM_V41_EXPERT_PREFILL", "0", ["0", "1"])() == "1",
+        description="Use the size-specialized packed576 expert projections on prefill batches above six rows.",
+        category="experimental",
+        declared_default="False",
+        effective_default="False",
+        automatic_conditions=(),
+        acceleration_paths=("DeepSeek V4.1 V100 expert projections",),
+        user_visible=False,
+    ),
+    "VLLM_V41_ATTN_HOT_DECODE": env_var(
+        lambda: env_with_choices("VLLM_V41_ATTN_HOT_DECODE", "0", ["0", "1"])() == "1",
+        description="Read selected decode keys directly from the fully resident hot ring.",
+        category="experimental",
+        declared_default="False",
+        effective_default="False",
+        automatic_conditions=(),
+        acceleration_paths=("DeepSeek V4.1 V100 kernels",),
+        user_visible=False,
+    ),
+    "VLLM_V41_ATTN_HOT_TAIL": env_var(
+        lambda: env_with_choices("VLLM_V41_ATTN_HOT_TAIL", "0", ["0", "1"])() == "1",
+        description="Gather incomplete packed prefill passes as aligned row stripes.",
+        category="experimental",
+        declared_default="False",
+        effective_default="False",
+        automatic_conditions=(),
+        acceleration_paths=("DeepSeek V4.1 V100 kernels",),
+        user_visible=False,
+    ),
+    "VLLM_V41_ATTN_PREFILL_IDS": env_var(
+        lambda: env_with_choices("VLLM_V41_ATTN_PREFILL_IDS", "0", ["0", "1"])() == "1",
+        description="Compute window indices, packed indices and unused masks in one pass.",
+        category="experimental",
+        declared_default="False",
+        effective_default="False",
+        automatic_conditions=(),
+        acceleration_paths=("DeepSeek V4.1 V100 kernels",),
+        user_visible=False,
+    ),
+    "VLLM_V41_ATTN_PREP_DECODE": env_var(
+        lambda: env_with_choices("VLLM_V41_ATTN_PREP_DECODE", "0", ["0", "1"])() == "1",
+        description="Keep the KV norm and forward rotation in registers for up to six rows.",
+        category="experimental",
+        declared_default="False",
+        effective_default="False",
+        automatic_conditions=(),
+        acceleration_paths=("DeepSeek V4.1 V100 kernels",),
+        user_visible=False,
+    ),
+    "VLLM_V41_ATTN_POST_DECODE": env_var(
+        lambda: env_with_choices("VLLM_V41_ATTN_POST_DECODE", "0", ["0", "1"])() == "1",
+        description="Fuse the inverse rotation and nearest-even output rounding for up to six rows.",
+        category="experimental",
+        declared_default="False",
+        effective_default="False",
+        automatic_conditions=(),
+        acceleration_paths=("DeepSeek V4.1 V100 kernels",),
+        user_visible=False,
+    ),
+    "VLLM_V41_ATTN_POST_PREFILL": env_var(
+        lambda: env_with_choices("VLLM_V41_ATTN_POST_PREFILL", "0", ["0", "1"])() == "1",
+        description="Compute the inverse rotation and nearest-even rounding in place during prefill.",
+        category="experimental",
+        declared_default="False",
+        effective_default="False",
+        automatic_conditions=(),
+        acceleration_paths=("DeepSeek V4.1 V100 kernels",),
+        user_visible=False,
+    ),
+    "VLLM_V41_HC6_PARTS": env_var(
+        lambda: env_with_choices("VLLM_V41_HC6_PARTS", "0", ["0", "1"])() == "1",
+        description="Reuse three residual rows when forming fixed-order six-row transition partials.",
+        category="experimental",
+        declared_default="False",
+        effective_default="False",
+        automatic_conditions=(),
+        acceleration_paths=("DeepSeek V4.1 V100 kernels",),
+        user_visible=False,
+    ),
+    "VLLM_V41_PUSH_HC6": env_var(
+        lambda: env_with_choices("VLLM_V41_PUSH_HC6", "0", ["0", "1"])() == "1",
+        description="Join the SM70 TP4 push and six-row 1214 HC partials in the target graph.",
+        category="experimental",
+        declared_default="False",
+        effective_default="False",
+        automatic_conditions=(),
+        acceleration_paths=("DeepSeek V4.1 V100 kernels",),
+        user_visible=False,
+    ),
+    "VLLM_V41_HC6_FINISH": env_var(
+        lambda: env_with_choices("VLLM_V41_HC6_FINISH", "0", ["0", "1"])() == "1",
+        description="Separate coefficient warps and collapse tiles in six-row transitions.",
+        category="experimental",
+        declared_default="False",
+        effective_default="False",
+        automatic_conditions=(),
+        acceleration_paths=("DeepSeek V4.1 V100 kernels",),
+        user_visible=False,
+    ),
+    "VLLM_V41_HC_PREFILL_PROJECT": env_var(
+        lambda: env_with_choices("VLLM_V41_HC_PREFILL_PROJECT", "0", ["0", "1"])() == "1",
+        description="Project mHC coefficients in fixed-order row tiles on SM70.",
+        category="experimental",
+        declared_default="False",
+        effective_default="False",
+        automatic_conditions=(),
+        acceleration_paths=("DeepSeek V4.1 V100 kernels",),
+        user_visible=False,
+    ),
+    "VLLM_V41_ENGRAM_DMA": env_var(
+        lambda: env_with_choices("VLLM_V41_ENGRAM_DMA", "0", ["0", "1"])() == "1",
+        description="Copy contiguous prompt Engram requests on the current stream.",
+        category="experimental",
+        declared_default="False",
+        effective_default="False",
+        automatic_conditions=(),
+        acceleration_paths=("DeepSeek V4.1 V100 kernels",),
+        user_visible=False,
+    ),
+    "VLLM_V41_ENGRAM_UNPACK": env_var(
+        lambda: env_with_choices("VLLM_V41_ENGRAM_UNPACK", "0", ["0", "1"])() == "1",
+        description="Read and expand each packed MXFP4 Engram prompt row once on SM70.",
+        category="experimental",
+        declared_default="False",
+        effective_default="False",
+        automatic_conditions=(),
+        acceleration_paths=("DeepSeek V4.1 V100 kernels",),
+        user_visible=False,
+    ),
+    "VLLM_V41_EXPERT_W2_K80": env_var(
+        lambda: env_with_choices("VLLM_V41_EXPERT_W2_K80", "0", ["0", "1"])() == "1",
+        description="Group the prompt expert down projection by its 80-value partial sums.",
+        category="experimental",
+        declared_default="False",
+        effective_default="False",
+        automatic_conditions=(),
+        acceleration_paths=("DeepSeek V4.1 V100 kernels",),
+        user_visible=False,
+    ),
+    "VLLM_V41_INDEX_ROWS": env_var(
+        lambda: env_with_choices("VLLM_V41_INDEX_ROWS", "0", ["0", "1"])() == "1",
+        description="Select prompt indices on separate TP4 rows after reducing scores.",
+        category="experimental",
+        declared_default="False",
+        effective_default="False",
+        automatic_conditions=(),
+        acceleration_paths=("DeepSeek V4.1 V100 kernels",),
+        user_visible=False,
+    ),
+    "VLLM_V41_HC_ROWS": env_var(
+        lambda: env_with_choices("VLLM_V41_HC_ROWS", "0", ["0", "1"])() == "1",
+        description="Split wide prompt mHC transitions across TP4.",
+        category="experimental",
+        declared_default="False",
+        effective_default="False",
+        automatic_conditions=(),
+        acceleration_paths=("DeepSeek V4.1 V100 kernels",),
+        user_visible=False,
+    ),
+    "VLLM_V41_GATE_ROWS": env_var(
+        lambda: env_with_choices("VLLM_V41_GATE_ROWS", "0", ["0", "1"])() == "1",
+        description="Split wide prompt target router projections across TP4.",
+        category="experimental",
+        declared_default="False",
+        effective_default="False",
+        automatic_conditions=(),
+        acceleration_paths=("DeepSeek V4.1 V100 kernels",),
+        user_visible=False,
+    ),
+    "VLLM_V41_QKV_ROWS": env_var(
+        lambda: env_with_choices("VLLM_V41_QKV_ROWS", "0", ["0", "1"])() == "1",
+        description="Split 4092-row Q8 query and window projections across TP4.",
+        category="experimental",
+        declared_default="False",
+        effective_default="False",
+        automatic_conditions=(),
+        acceleration_paths=("DeepSeek V4.1 V100 kernels",),
+        user_visible=False,
+    ),
+    "VLLM_V41_C2_ROWS": env_var(
+        lambda: env_with_choices("VLLM_V41_C2_ROWS", "0", ["0", "1"])() == "1",
+        description="Split 4092-row FP32 compressor projections across TP4.",
+        category="experimental",
+        declared_default="False",
+        effective_default="False",
+        automatic_conditions=(),
+        acceleration_paths=("DeepSeek V4.1 V100 kernels",),
+        user_visible=False,
+    ),
+    "VLLM_V41_HC_PREFILL_MIX": env_var(
+        lambda: env_with_choices("VLLM_V41_HC_PREFILL_MIX", "0", ["0", "1"])() == "1",
+        description="Normalize wide transition coefficients with one warp per row.",
+        category="experimental",
+        declared_default="False",
+        effective_default="False",
+        automatic_conditions=(),
+        acceleration_paths=("DeepSeek V4.1 V100 kernels",),
+        user_visible=False,
+    ),
+    "VLLM_V41_INDEX_SELECT": env_var(
+        lambda: env_with_choices("VLLM_V41_INDEX_SELECT", "0", ["0", "1"])() == "1",
+        description="Select the 512 decode keys by stable radix threshold on six-row scores.",
+        category="experimental",
+        declared_default="False",
+        effective_default="False",
+        automatic_conditions=(),
+        acceleration_paths=("DeepSeek V4.1 V100 kernels",),
+        user_visible=False,
+    ),
+    "VLLM_V41_SCORE6": env_var(
+        lambda: env_with_choices("VLLM_V41_SCORE6", "0", ["0", "1"])() == "1",
+        description="Stage six query rows and prefetch packed keys in the guarded TC index scorer.",
+        category="experimental",
+        declared_default="False",
+        effective_default="False",
+        automatic_conditions=(),
+        acceleration_paths=("DeepSeek V4.1 V100 kernels",),
+        user_visible=False,
+    ),
+    "VLLM_V41_INDEX_PREFILL": env_var(
+        lambda: env_with_choices("VLLM_V41_INDEX_PREFILL", "0", ["0", "1"])() == "1",
+        description="Select 512 keys by stable radix threshold on wide prefill score tiles.",
+        category="experimental",
+        declared_default="False",
+        effective_default="False",
+        automatic_conditions=(),
+        acceleration_paths=("DeepSeek V4.1 V100 kernels",),
+        user_visible=False,
+    ),
+    "VLLM_V41_INDEX_SELECT_WIDE": env_var(
+        lambda: env_with_choices("VLLM_V41_INDEX_SELECT_WIDE", "0", ["0", "1"])() == "1",
+        description="Use longer count tiles above 32K on six-row index selection.",
+        category="experimental",
+        declared_default="False",
+        effective_default="False",
+        automatic_conditions=(),
+        acceleration_paths=("DeepSeek V4.1 V100 kernels",),
+        user_visible=False,
+    ),
+    "VLLM_V41_SCORE_PUSH6": env_var(
+        lambda: env_with_choices("VLLM_V41_SCORE_PUSH6", "0", ["0", "1"])() == "1",
+        description="Send six-row partial index scores to their TP4 owner during scoring.",
+        category="experimental",
+        declared_default="False",
+        effective_default="False",
+        automatic_conditions=(),
+        acceleration_paths=("DeepSeek V4.1 V100 kernels",),
+        user_visible=False,
+    ),
+    "VLLM_V41_PREP_SIDE6": env_var(
+        lambda: env_with_choices("VLLM_V41_PREP_SIDE6", "0", ["0", "1"])() == "1",
+        description="Overlap six-row query preparation with the indexer.",
+        category="experimental",
+        declared_default="False",
+        effective_default="False",
+        automatic_conditions=(),
+        acceleration_paths=("DeepSeek V4.1 V100 kernels",),
+        user_visible=False,
+    ),
+    "VLLM_V41_TILE_KV6": env_var(
+        lambda: env_with_choices("VLLM_V41_TILE_KV6", "0", ["0", "1"])() == "1",
+        description="Tile gathered keys for both six-row attention multiplies.",
+        category="experimental",
+        declared_default="False",
+        effective_default="False",
+        automatic_conditions=(),
+        acceleration_paths=("DeepSeek V4.1 V100 kernels",),
+        user_visible=False,
+    ),
+    "VLLM_V41_ATTN_QK6": env_var(
+        lambda: env_with_choices("VLLM_V41_ATTN_QK6", "0", ["0", "1"])() == "1",
+        description="Read four adjacent query-key tiles together at six decode rows.",
+        category="experimental",
+        declared_default="False",
+        effective_default="False",
+        automatic_conditions=(),
+        acceleration_paths=("DeepSeek V4.1 V100 kernels",),
+        user_visible=False,
+    ),
+    "VLLM_V41_ATTN_PV_DECODE": env_var(
+        lambda: env_with_choices("VLLM_V41_ATTN_PV_DECODE", "0", ["0", "1"])() == "1",
+        description="Use the unrolled 640-key value product on 2 to 6 decode rows.",
+        category="experimental",
+        declared_default="False",
+        effective_default="False",
+        automatic_conditions=(),
+        acceleration_paths=("DeepSeek V4.1 V100 kernels",),
+        user_visible=False,
+    ),
+    "VLLM_V41_INDEX_WARP": env_var(
+        lambda: env_with_choices("VLLM_V41_INDEX_WARP", "0", ["0", "1"])() == "1",
+        description="End each wide prefill selection segment at its last admitted key.",
+        category="experimental",
+        declared_default="False",
+        effective_default="False",
+        automatic_conditions=(),
+        acceleration_paths=("DeepSeek V4.1 V100 kernels",),
+        user_visible=False,
+    ),
+    "VLLM_V41_INDEX_SPARSE": env_var(
+        lambda: env_with_choices("VLLM_V41_INDEX_SPARSE", "0", ["0", "1"])() == "1",
+        description="Pair score reads and skip empty groups in the stable 512-key prefill selector.",
+        category="experimental",
+        declared_default="False",
+        effective_default="False",
+        automatic_conditions=(),
+        acceleration_paths=("DeepSeek V4.1 V100 kernels",),
+        user_visible=False,
+    ),
+    "VLLM_V41_SCORE_PREFILL": env_var(
+        lambda: env_with_choices("VLLM_V41_SCORE_PREFILL", "0", ["0", "1"])() == "1",
+        description="Score wide prefill tiles in eight-query blocks using ilp4 head sums.",
+        category="experimental",
+        declared_default="False",
+        effective_default="False",
+        automatic_conditions=(),
+        acceleration_paths=("DeepSeek V4.1 V100 kernels",),
+        user_visible=False,
+    ),
+    "VLLM_V41_SCORE_PAIRS": env_var(
+        lambda: env_with_choices("VLLM_V41_SCORE_PAIRS", "0", ["0", "1"])() == "1",
+        description="Store adjacent ilp4 prefill scores together on even-width tiles.",
+        category="experimental",
+        declared_default="False",
+        effective_default="False",
+        automatic_conditions=(),
+        acceleration_paths=("DeepSeek V4.1 V100 kernels",),
+        user_visible=False,
+    ),
+    "VLLM_V41_ATTN_PACKED_PREFILL": env_var(
+        lambda: env_with_choices("VLLM_V41_ATTN_PACKED_PREFILL", "0", ["0", "1"])() == "1",
+        description="Unpack 512 compressed attention keys with byte permutations on whole mode 3 passes.",
+        category="experimental",
+        declared_default="False",
+        effective_default="False",
+        automatic_conditions=(),
+        acceleration_paths=("DeepSeek V4.1 V100 kernels",),
+        user_visible=False,
+    ),
+    "VLLM_V41_ATTN_LAST60": env_var(
+        lambda: env_with_choices("VLLM_V41_ATTN_LAST60", "0", ["0", "1"])() == "1",
+        description="Process the final 60 rows in the last slice of 4092-row packed prefill attention.",
+        category="experimental",
+        declared_default="False",
+        effective_default="False",
+        automatic_conditions=(),
+        acceleration_paths=("DeepSeek V4.1 V100 kernels",),
+        user_visible=False,
+    ),
+    "VLLM_V41_ATTN_WARP_PASS": env_var(
+        lambda: env_with_choices("VLLM_V41_ATTN_WARP_PASS", "0", ["0", "1"])() == "1",
+        description="Keep query-key fragments in lane order and prefetch packed row indices on wide attention passes.",
+        category="experimental",
+        declared_default="False",
+        effective_default="False",
+        automatic_conditions=(),
+        acceleration_paths=("DeepSeek V4.1 V100 kernels",),
+        user_visible=False,
+    ),
+    "VLLM_V41_ATTN_BANKS": env_var(
+        lambda: env_with_choices("VLLM_V41_ATTN_BANKS", "0", ["0", "1"])() == "1",
+        description="Interleave packed stores and preload keys on wide 16-head V100 attention passes.",
+        category="experimental",
+        declared_default="False",
+        effective_default="False",
+        automatic_conditions=(),
+        acceleration_paths=("DeepSeek V4.1 V100 kernels",),
+        user_visible=False,
+    ),
+    "VLLM_V41_GATE6": env_var(
+        lambda: env_with_choices("VLLM_V41_GATE6", "0", ["0", "1"])() == "1",
+        description="Project six FP16 gate rows against BF16 weights with the deployed reduction order.",
+        category="experimental",
+        declared_default="False",
+        effective_default="False",
+        automatic_conditions=(),
+        acceleration_paths=("DeepSeek V4.1 V100 kernels",),
+        user_visible=False,
+    ),
+    "VLLM_V41_GROUP6": env_var(
+        lambda: env_with_choices("VLLM_V41_GROUP6", "0", ["0", "1"])() == "1",
+        description="Build stable resident expert groups by ballot for six decode rows.",
+        category="experimental",
+        declared_default="False",
+        effective_default="False",
+        automatic_conditions=(),
+        acceleration_paths=("DeepSeek V4.1 V100 kernels",),
+        user_visible=False,
+    ),
+    "VLLM_V41_GROUP_PREFILL": env_var(
+        lambda: env_with_choices("VLLM_V41_GROUP_PREFILL", "0", ["0", "1"])() == "1",
+        description="Build stable resident expert groups from warp histograms for prefill.",
+        category="experimental",
+        declared_default="False",
+        effective_default="False",
+        automatic_conditions=(),
+        acceleration_paths=("DeepSeek V4.1 V100 kernels",),
+        user_visible=False,
+    ),
+    "VLLM_V41_EXPERT_DECODE": env_var(
+        lambda: env_with_choices("VLLM_V41_EXPERT_DECODE", "0", ["0", "1"])() == "1",
+        description="Use the narrow projection kernel on packed576 decode batches of at least six rows.",
+        category="experimental",
+        declared_default="False",
+        effective_default="False",
+        automatic_conditions=(),
+        acceleration_paths=("DeepSeek V4.1 V100 expert projections",),
+        user_visible=False,
+    ),
+    "VLLM_V41_DETOK_TAIL": env_var(
+        lambda: env_with_choices("VLLM_V41_DETOK_TAIL", "0", ["0", "1"])() == "1",
+        description=(
+            "Prime the fast detokenizer's DecodeStream with a short prompt tail "
+            "instead of the whole prompt (vllm#67153, 1Cat #1824)."
+        ),
+        category="experimental",
+        declared_default="False",
+        effective_default="False",
+        automatic_conditions=(),
+        acceleration_paths=("DeepSeek V4.1 first token of a long chat",),
+        user_visible=False,
+    ),
+    "VLLM_V41_ENCODING_1214": env_var(
+        lambda: env_with_choices("VLLM_V41_ENCODING_1214", "0", ["0", "1"])() == "1",
+        description=(
+            "DeepSeek-V4.1-Flash-1214 prompt tokenization: control ids only "
+            "where the chat template writes them; the same spellings in user "
+            "or tool text are encoded as plain text."
+        ),
+        category="experimental",
+        declared_default="False",
+        effective_default="False",
+        automatic_conditions=(),
+        acceleration_paths=(),
+        user_visible=False,
+    ),
+    "VLLM_V41_PREFILL_IQ_GEMM": lambda: os.environ.get("VLLM_V41_PREFILL_IQ_GEMM", "0"),
+    "VLLM_V41_PREFILL_IQ_TILES": lambda: os.environ.get("VLLM_V41_PREFILL_IQ_TILES", "1,1,1,1,1,1"),
+    "VLLM_V41_PREFILL_IQ_GRID": lambda: os.environ.get("VLLM_V41_PREFILL_IQ_GRID", "160"),
+    "VLLM_V41_PREFILL_IQ_OBSERVE": lambda: os.environ.get("VLLM_V41_PREFILL_IQ_OBSERVE", "0"),
     "VLLM_SM70_E4M3_LONG_ATTENTION": env_var(
         lambda: os.getenv("VLLM_SM70_E4M3_LONG_ATTENTION"),
         description=(
@@ -6920,6 +7722,19 @@ environment_variables: dict[str, Callable[[], Any]] = {
         acceleration_paths=("SM70 collectives",),
         user_visible=False,
     ),
+    "VLLM_V41_SUM2_PUSH_ANY": env_var(
+        lambda: bool(int(os.getenv("VLLM_V41_SUM2_PUSH_ANY", "0"))),
+        description=(
+            "Admit aligned FP16 sum2 messages up to 80 KiB to the existing "
+            "push kernel on captured, fully connected SM70 TP4 communicators."
+        ),
+        category="experimental",
+        declared_default="False",
+        effective_default="False",
+        automatic_conditions=(),
+        acceleration_paths=("SM70 collectives",),
+        user_visible=False,
+    ),
     # Refuse to start when a checkpoint carries no calibrated QSA E4M3 K/V
     # scales. Off by default: an uncalibrated checkpoint runs on the module's
     # 1.0 defaults with a warning instead of failing to serve.
@@ -7187,6 +8002,23 @@ environment_variables: dict[str, Callable[[], Any]] = {
         acceleration_paths=(),
         user_visible=False,
     ),
+    "VLLM_V41_ASYNC_EOR_GUARD": env_var(
+        lambda: os.getenv("VLLM_V41_ASYNC_EOR_GUARD", "0"),
+        description=(
+            "DS-V4.1, V1 runner, async scheduling with pipeline parallelism and"
+            " speculative decoding: 1 = tolerate the lookahead decode that async"
+            " scheduling runs after a request's final step (its stateful sample"
+            " clip leaves an all -1 row) instead of raising 'PP spec decode:"
+            " invalid sampled token ids', on every PP stage alike; and count"
+            " accepted tokens only over ids in [0, vocab) (v100-skinny #9)."
+        ),
+        category="configuration",
+        declared_default="'0'",
+        effective_default="'0'",
+        automatic_conditions=(),
+        acceleration_paths=(),
+        user_visible=False,
+    ),
     "VLLM_V41_ASYNC_EVICT": env_var(
         lambda: os.getenv("VLLM_V41_ASYNC_EVICT"),
         description=("DS-V4.1 SM70 runtime switch (developer)."),
@@ -7247,6 +8079,99 @@ environment_variables: dict[str, Callable[[], Any]] = {
         acceleration_paths=(),
         user_visible=False,
     ),
+    "VLLM_V41_COUPLED_DRAFT_TEMP": env_var(
+        lambda: os.getenv("VLLM_V41_COUPLED_DRAFT_TEMP", "0.5"),
+        description=(
+            "Experimental DS-V4.1 exact coupled drafts with keyed verification: "
+            "drafter temperature scale (> 0)."
+        ),
+        category="experimental",
+        declared_default="'0.5'",
+        effective_default="'0.5'",
+        automatic_conditions=(),
+        acceleration_paths=(),
+        user_visible=False,
+    ),
+    "VLLM_V41_COUPLED_SHARD": env_var(
+        lambda: os.getenv("VLLM_V41_COUPLED_SHARD", "0"),
+        description=(
+            "Experimental DS-V4.1 coupled drafts: 1 = one-request drafts from "
+            "vocabulary shards in a captured graph (needs VLLM_V41_MARKOV_SHARD=1)."
+        ),
+        category="experimental",
+        declared_default="'0'",
+        effective_default="'0'",
+        automatic_conditions=(),
+        acceleration_paths=(),
+        user_visible=False,
+    ),
+    "VLLM_V41_COUPLED_SHARD_CHECK": env_var(
+        lambda: os.getenv("VLLM_V41_COUPLED_SHARD_CHECK", "0"),
+        description=(
+            "Debug for VLLM_V41_COUPLED_SHARD: also run the full coupled path "
+            "each round and log rounds whose drafts differ (slow)."
+        ),
+        category="experimental",
+        declared_default="'0'",
+        effective_default="'0'",
+        automatic_conditions=(),
+        acceleration_paths=(),
+        user_visible=False,
+    ),
+    "VLLM_V41_COUPLED_LOCAL": env_var(
+        lambda: os.getenv("VLLM_V41_COUPLED_LOCAL", "0"),
+        description=(
+            "Experimental DS-V4.1 coupled drafts: 1 = keyed verification of "
+            "plain-temperature steps from the vocabulary shards (no logits "
+            "all-gather); other sampling settings take the gathered path."
+        ),
+        category="experimental",
+        declared_default="'0'",
+        effective_default="'0'",
+        automatic_conditions=(),
+        acceleration_paths=(),
+        user_visible=False,
+    ),
+    "VLLM_V41_COUPLED_LOCAL_CHECK": env_var(
+        lambda: os.getenv("VLLM_V41_COUPLED_LOCAL_CHECK", "0"),
+        description=(
+            "Debug for VLLM_V41_COUPLED_LOCAL: also run the gathered keyed "
+            "verification each step and log steps whose output differs (slow)."
+        ),
+        category="experimental",
+        declared_default="'0'",
+        effective_default="'0'",
+        automatic_conditions=(),
+        acceleration_paths=(),
+        user_visible=False,
+    ),
+    "VLLM_V41_COUPLED_TRACE": env_var(
+        lambda: os.getenv("VLLM_V41_COUPLED_TRACE", ""),
+        description=(
+            "Debug for DS-V4.1 coupled drafts: path prefix of a per-process "
+            "TSV of every keyed verification row (position, winner, runner-up, "
+            "margin, logit bits); host syncs every step. Empty = off."
+        ),
+        category="experimental",
+        declared_default="''",
+        effective_default="''",
+        automatic_conditions=(),
+        acceleration_paths=(),
+        user_visible=False,
+    ),
+    "VLLM_V41_COUPLED_DRAFTS": env_var(
+        lambda: os.getenv("VLLM_V41_COUPLED_DRAFTS", "0"),
+        description=(
+            "Experimental DS-V4.1 exact coupled drafts with keyed verification: "
+            "1 = DSpark drafts share the target's keyed draws."
+        ),
+        category="experimental",
+        declared_default="'0'",
+        effective_default="'0'",
+        automatic_conditions=(),
+        acceleration_paths=(),
+        user_visible=False,
+    ),
     "VLLM_V41_COORD_DEBUG": env_var(
         lambda: os.getenv("VLLM_V41_COORD_DEBUG"),
         description=("DS-V4.1 SM70 runtime switch (developer)."),
@@ -7283,6 +8208,37 @@ environment_variables: dict[str, Callable[[], Any]] = {
         category="tuning",
         declared_default="None",
         effective_default="None",
+        automatic_conditions=(),
+        acceleration_paths=(),
+        user_visible=False,
+    ),
+    "VLLM_V41_DMV_X": env_var(
+        lambda: os.getenv("VLLM_V41_DMV_X", "0"),
+        description=(
+            "DS-V4.1 DMV1103: M<=8 Q5_K/Q8_0 dense projections on the v41k"
+            " dmv13_x kernel (same math and reduction order as dmv13 at the"
+            " same warps/split: bit-identical), with the two wo_a O groups in"
+            " one block-diagonal launch and a max-shared carveout. Needs a"
+            " v41k build with dmv13_x; otherwise the dmv13 path stays."
+        ),
+        category="tuning",
+        declared_default="'0'",
+        effective_default="'0'",
+        automatic_conditions=(),
+        acceleration_paths=(),
+        user_visible=False,
+    ),
+    "VLLM_V41_DMV_X_CONFIG": env_var(
+        lambda: os.getenv("VLLM_V41_DMV_X_CONFIG", ""),
+        description=(
+            "DS-V4.1 DMV1103: per-role dmv13_x launch overrides,"
+            " 'role=warps,split,acc;...' with role in qkv, q_b, wo_a, wo_b,"
+            " shared, head, engram, extra; warps 2/4/8, split 1-8, acc 1/2."
+            " Any override changes the FP32 summation order (near-tie gate)."
+        ),
+        category="tuning",
+        declared_default="''",
+        effective_default="''",
         automatic_conditions=(),
         acceleration_paths=(),
         user_visible=False,
@@ -7386,6 +8342,24 @@ environment_variables: dict[str, Callable[[], Any]] = {
         acceleration_paths=(),
         user_visible=False,
     ),
+    "VLLM_V41_EXPERT_FAST": env_var(
+        lambda: os.getenv("VLLM_V41_EXPERT_FAST", "0"),
+        description=(
+            "DS-V4.1 TP4 row-split experts: 1 = gate/up on the v41k"
+            " gate_up_fast kernel and the down projection on down_rows_fast"
+            " (PRMT selector decode, bank-replicated codebooks, one CTA per"
+            " SM). Bit-identical to gate_up7 / gate_up7p and to down_rows at"
+            " row tile rows=4 (the default '4,8'; other tiles raise); needs a"
+            " v41k build with fast_table, gate_up_fast and down_rows_fast,"
+            " otherwise raises at first use."
+        ),
+        category="tuning",
+        declared_default="'0'",
+        effective_default="'0'",
+        automatic_conditions=(),
+        acceleration_paths=(),
+        user_visible=False,
+    ),
     "VLLM_V41_EXPERT_FAST_HIT": env_var(
         lambda: os.getenv("VLLM_V41_EXPERT_FAST_HIT", "1"),
         description=("DS-V4.1 SM70 runtime switch (developer)."),
@@ -7441,12 +8415,68 @@ environment_variables: dict[str, Callable[[], Any]] = {
         acceleration_paths=(),
         user_visible=False,
     ),
+    "VLLM_V41_FUSE_ATTN_POST": env_var(
+        lambda: os.getenv("VLLM_V41_FUSE_ATTN_POST", "0"),
+        description=(
+            "DS-V4.1 decode (1-8 tokens), bitwise: 1 = one launch after attention"
+            " does the window ring insert, the inverse RoPE and the output FP8 QDQ"
+            " (was three launches). 0 = the original kernels."
+        ),
+        category="tuning",
+        declared_default="'0'",
+        effective_default="'0'",
+        automatic_conditions=(),
+        acceleration_paths=(),
+        user_visible=False,
+    ),
+    "VLLM_V41_FUSE_ATTN_PREP": env_var(
+        lambda: os.getenv("VLLM_V41_FUSE_ATTN_PREP", "0"),
+        description=(
+            "DS-V4.1 decode (1-6 tokens), bitwise: 1 = one launch after wq_b does"
+            " the query RoPE and the window chain kv_norm, RoPE, FP8 QDQ (was four"
+            " launches). 0 = the original kernels."
+        ),
+        category="tuning",
+        declared_default="'0'",
+        effective_default="'0'",
+        automatic_conditions=(),
+        acceleration_paths=(),
+        user_visible=False,
+    ),
+    "VLLM_V41_FUSE_TRANSITION": env_var(
+        lambda: os.getenv("VLLM_V41_FUSE_TRANSITION", "0"),
+        description=(
+            "DS-V4.1 decode (1-8 tokens, with VLLM_V41_HC_V3=1), bitwise: 1 = the"
+            " HC transition (_transition_parts3 + _transition_finish3) in one launch;"
+            " the last CTA to arrive for a token finishes its norm and Sinkhorn."
+            " 0 = the two original kernels."
+        ),
+        category="tuning",
+        declared_default="'0'",
+        effective_default="'0'",
+        automatic_conditions=(),
+        acceleration_paths=(),
+        user_visible=False,
+    ),
     "VLLM_V41_GATE_BF16": env_var(
         lambda: os.getenv("VLLM_V41_GATE_BF16", "1"),
         description=("DS-V4.1 SM70 runtime switch (developer)."),
         category="tuning",
         declared_default="'1'",
         effective_default="'1'",
+        automatic_conditions=(),
+        acceleration_paths=(),
+        user_visible=False,
+    ),
+    "VLLM_V41_GATE_COLS": env_var(
+        lambda: os.getenv("VLLM_V41_GATE_COLS", "0"),
+        description=(
+            "DS-V4.1 router floor (bit-equal routes): "
+            "1 = one program per gate column for all rows."
+        ),
+        category="tuning",
+        declared_default="'0'",
+        effective_default="'0'",
         automatic_conditions=(),
         acceleration_paths=(),
         user_visible=False,
@@ -7554,6 +8584,29 @@ environment_variables: dict[str, Callable[[], Any]] = {
         acceleration_paths=(),
         user_visible=False,
     ),
+    "VLLM_V41_MHC_PREFILL": env_var(
+        env_with_choices("VLLM_V41_MHC_PREFILL", "1", ["0", "1"]),
+        description=(
+            "DS-V4.1 register-resident mHC transition at 30 or more rows. "
+            "Preserves 9Z coefficient arithmetic. Requires the L2c v41mhc.so."
+        ),
+        category="tuning",
+        declared_default="'1'",
+        effective_default="'1'",
+        automatic_conditions=(),
+        acceleration_paths=(),
+        user_visible=False,
+    ),
+    "VLLM_V41_MHC_LIB": env_var(
+        lambda: os.getenv("VLLM_V41_MHC_LIB"),
+        description=("Absolute path override for the in-tree SM70 v41mhc.so library."),
+        category="tuning",
+        declared_default="None",
+        effective_default="None",
+        automatic_conditions=(),
+        acceleration_paths=(),
+        user_visible=False,
+    ),
     "VLLM_V41_HC_WINDOW": env_var(
         lambda: os.getenv("VLLM_V41_HC_WINDOW", "2048"),
         description=("DS-V4.1: token window of the prefill HC transition transients."),
@@ -7574,6 +8627,20 @@ environment_variables: dict[str, Callable[[], Any]] = {
         acceleration_paths=(),
         user_visible=False,
     ),
+    "VLLM_V41_HOT_REFILL": env_var(
+        lambda: os.getenv("VLLM_V41_HOT_REFILL", "1"),
+        description=(
+            "DS-V4.1 packed KV: on a same-session prefix hit, refill the hot ring from the"
+            " host copy so rows the previous request wrote past the hit are not read as"
+            " current (1Cat #1341). '0' restores the old behaviour."
+        ),
+        category="configuration",
+        declared_default="'1'",
+        effective_default="'1'",
+        automatic_conditions=(),
+        acceleration_paths=(),
+        user_visible=False,
+    ),
     "VLLM_V41_INDEX_DECODE_BLOCKS": env_var(
         lambda: os.getenv("VLLM_V41_INDEX_DECODE_BLOCKS", "8"),
         description=(
@@ -7582,6 +8649,36 @@ environment_variables: dict[str, Callable[[], Any]] = {
         category="tuning",
         declared_default="'8'",
         effective_default="'8'",
+        automatic_conditions=(),
+        acceleration_paths=(),
+        user_visible=False,
+    ),
+    "VLLM_V41_INDEX_OVERLAP": env_var(
+        lambda: os.getenv("VLLM_V41_INDEX_OVERLAP", "0"),
+        description=(
+            "DS-V4.1 indexer L4: each score tile's TP all-reduce and top-k on a"
+            " side stream while the next tile is scored (bit-identical; eager"
+            " prefill only, never under graph capture)."
+        ),
+        category="tuning",
+        declared_default="'0'",
+        effective_default="'0'",
+        automatic_conditions=(),
+        acceleration_paths=(),
+        user_visible=False,
+    ),
+    "VLLM_V41_INDEX_REDUCE": env_var(
+        lambda: os.getenv("VLLM_V41_INDEX_REDUCE", "0"),
+        description=(
+            "DS-V4.1 indexer TOK1103: decode index scores are reduced across"
+            " the TP4 group over the live key prefix only, by a v41k IPC"
+            " kernel (custom all-reduce 1-stage numerics, graph-safe), instead"
+            " of a whole-store NCCL all-reduce. Needs TP4, a fully connected"
+            " custom all-reduce and a v41k build with index_reduce_live."
+        ),
+        category="tuning",
+        declared_default="'0'",
+        effective_default="'0'",
         automatic_conditions=(),
         acceleration_paths=(),
         user_visible=False,
@@ -7612,6 +8709,42 @@ environment_variables: dict[str, Callable[[], Any]] = {
         category="tuning",
         declared_default="None",
         effective_default="None",
+        automatic_conditions=(),
+        acceleration_paths=(),
+        user_visible=False,
+    ),
+    "VLLM_V41_ENGRAM_GATHER_ROWS": env_var(
+        lambda: os.getenv("VLLM_V41_ENGRAM_GATHER_ROWS", "0"),
+        description=(
+            "V4.1 Engram gather row block; 0 uses the full-row reference path. "
+            "Candidate 1024 bounds two gathered materializations to 100 MiB."
+        ),
+        category="tuning",
+        declared_default="'0'",
+        effective_default="'0'",
+        automatic_conditions=(),
+        acceleration_paths=(),
+        user_visible=False,
+    ),
+    "VLLM_V41_PREFILL_SCRATCH_REUSE": env_var(
+        lambda: os.getenv("VLLM_V41_PREFILL_SCRATCH_REUSE", "0"),
+        description=(
+            "V4.1 target prefill: reuse attention output through inverse RoPE "
+            "and QDQ after each previous consumer has finished. Candidate only."
+        ),
+        category="tuning",
+        declared_default="'0'",
+        effective_default="'0'",
+        automatic_conditions=(),
+        acceleration_paths=(),
+        user_visible=False,
+    ),
+    "VLLM_V41_PREFILL_WOA_BATCHED": env_var(
+        lambda: os.getenv("VLLM_V41_PREFILL_WOA_BATCHED", "0"),
+        description="V4.1 native batched wo_a candidate; M8188 only.",
+        category="tuning",
+        declared_default="'0'",
+        effective_default="'0'",
         automatic_conditions=(),
         acceleration_paths=(),
         user_visible=False,
@@ -7652,6 +8785,89 @@ environment_variables: dict[str, Callable[[], Any]] = {
         acceleration_paths=(),
         user_visible=False,
     ),
+    "VLLM_V41_MULTI_SEQ": env_var(
+        lambda: os.getenv("VLLM_V41_MULTI_SEQ", "0"),
+        description=(
+            "DS-V4.1, synchronous scheduling, PP 1 or 2: 1 = admit max_num_seqs"
+            " 1..3. Each engine step schedules one request (with PP2 the batch"
+            " queue then runs request B on stage 1 while request A is on stage"
+            " 2), every running request keeps its own V4.1 per-sequence state"
+            " slot (window rings, packed-KV hot/index/host rows, ratio-2 and"
+            " Engram hash state, stage commit) and its own CUDA graphs. 0"
+            " (default) keeps max_num_seqs=1."
+        ),
+        category="tuning",
+        declared_default="'0'",
+        effective_default="'0'",
+        automatic_conditions=(),
+        acceleration_paths=(),
+        user_visible=False,
+    ),
+    "VLLM_V41_MULTI_SEQ_SINGLE_PREFILL_BUDGET": env_var(
+        lambda: os.getenv("VLLM_V41_MULTI_SEQ_SINGLE_PREFILL_BUDGET", "0"),
+        description=(
+            "DS-V4.1 admitted MULTI_SEQ adapter only: reserve draft slots for"
+            " its one request per prefill forward, preserving single-request"
+            " prefill chunk geometry at resident capacities 1..4. Default 0"
+            " retains capacity-scaled reservation. Invalid opt-in is an error."
+        ),
+        category="tuning",
+        declared_default="'0'",
+        effective_default="'0'",
+        automatic_conditions=(),
+        acceleration_paths=(),
+        user_visible=False,
+    ),
+    "VLLM_V41_MULTI_SEQ_DECODE_TURNS": env_var(
+        lambda: os.getenv("VLLM_V41_MULTI_SEQ_DECODE_TURNS", "16"),
+        description=(
+            "DS-V4.1 VLLM_V41_MULTI_SEQ=1, prefill beside decoders: a full"
+            " prefill step (a new request's first step or a running request's"
+            " prefill chunk at the token budget, or at the chunk cap while it"
+            " applies) gives every running request that is decoding this many"
+            " steps before the next prefill step; a shorter one gives pro rata"
+            " (fractions carry over). 1 = alternate. Larger values keep a"
+            " decoding stream moving while another request prefills a long"
+            " prompt, at the cost of that prompt's time to first token."
+        ),
+        category="tuning",
+        declared_default="'16'",
+        effective_default="'16'",
+        automatic_conditions=(),
+        acceleration_paths=(),
+        user_visible=False,
+    ),
+    "VLLM_V41_MULTI_SEQ_PREFILL_BURST": env_var(
+        lambda: os.getenv("VLLM_V41_MULTI_SEQ_PREFILL_BURST", "2"),
+        description=(
+            "DS-V4.1 VLLM_V41_MULTI_SEQ=1, prefill beside decoders: a running"
+            " request's prefill may take up to this many steps in a row before"
+            " the decoding requests get the steps it owes them. With PP2, 2"
+            " lets two chunks of a long prompt overlap across the two stages."
+        ),
+        category="tuning",
+        declared_default="'2'",
+        effective_default="'2'",
+        automatic_conditions=(),
+        acceleration_paths=(),
+        user_visible=False,
+    ),
+    "VLLM_V41_MULTI_SEQ_PREFILL_CHUNK": env_var(
+        lambda: os.getenv("VLLM_V41_MULTI_SEQ_PREFILL_CHUNK", "0"),
+        description=(
+            "DS-V4.1 VLLM_V41_MULTI_SEQ=1, prefill beside decoders: while"
+            " another running request is decoding, a prefill step schedules at"
+            " most this many tokens. 0 (default) = the full"
+            " max_num_batched_tokens: on SM70 each prefill step pays a large"
+            " fixed cost (1Cat #1295), so small chunks lower prefill speed."
+        ),
+        category="tuning",
+        declared_default="'0'",
+        effective_default="'0'",
+        automatic_conditions=(),
+        acceleration_paths=(),
+        user_visible=False,
+    ),
     "VLLM_V41_PACKED_KV": env_var(
         lambda: os.getenv("VLLM_V41_PACKED_KV"),
         description=(
@@ -7666,12 +8882,59 @@ environment_variables: dict[str, Callable[[], Any]] = {
         acceleration_paths=(),
         user_visible=False,
     ),
+    "VLLM_V41_PLAN_FUSE": env_var(
+        lambda: os.getenv("VLLM_V41_PLAN_FUSE", "0"),
+        description=(
+            "DS-V4.1 TP4 row-split experts: 1 = build the per-layer expert "
+            "plan inside the q8 activation launch (v41k q8_plan + gate_up7p) "
+            "instead of a separate moe_plan launch; same plan bit for bit."
+        ),
+        category="tuning",
+        declared_default="'0'",
+        effective_default="'0'",
+        automatic_conditions=(),
+        acceleration_paths=(),
+        user_visible=False,
+    ),
     "VLLM_V41_PLAN_STATS": env_var(
         lambda: os.getenv("VLLM_V41_PLAN_STATS"),
         description=("DS-V4.1 SM70 runtime switch (developer)."),
         category="tuning",
         declared_default="None",
         effective_default="None",
+        automatic_conditions=(),
+        acceleration_paths=(),
+        user_visible=False,
+    ),
+    "VLLM_V41_PP_BOUNDARY_SIM": env_var(
+        lambda: os.getenv("VLLM_V41_PP_BOUNDARY_SIM"),
+        description=(
+            "DS-V4.1: on a single stage, take the pipeline-boundary branch "
+            "(expand in place, reference mixes and collapse) before this target "
+            "layer, as PP2 does at its stage boundary. Reference for the PP2 "
+            "bit-identity check; unset in production."
+        ),
+        category="tuning",
+        declared_default="None",
+        effective_default="None",
+        automatic_conditions=(),
+        acceleration_paths=(),
+        user_visible=False,
+    ),
+    "VLLM_V41_PP_KEEP_BATCH": env_var(
+        lambda: os.getenv("VLLM_V41_PP_KEEP_BATCH", "0"),
+        description=(
+            "Pipeline parallel, V1 model runner, synchronous scheduling: 1 ="
+            " a fully empty pipeline step (the batch queue's in-flight cadence"
+            " schedules nothing) keeps the runner's persistent batch and the"
+            " scheduler's previous-step record, so a running request's whole"
+            " token history is not copied, serialized and re-added every"
+            " decode round (V1 port of 1Cat-vLLM #1263). Other shapes log the"
+            " reason and run the default path."
+        ),
+        category="tuning",
+        declared_default="'0'",
+        effective_default="'0'",
         automatic_conditions=(),
         acceleration_paths=(),
         user_visible=False,
@@ -7741,6 +9004,88 @@ environment_variables: dict[str, Callable[[], Any]] = {
         acceleration_paths=(),
         user_visible=False,
     ),
+    "VLLM_V41_PREFILL_SKIP_ROWS": env_var(
+        lambda: os.getenv("VLLM_V41_PREFILL_SKIP_ROWS", "0"),
+        description=(
+            "DS-V4.1 prefill: K > 0 skips the layers after the last KV source"
+            " (21-39) in prefill steps that end at least K rows before the end"
+            " of every scheduled prompt; layer 20's attention still writes its"
+            " KV. 0 = off; 1..2559 is refused (cone of 20 window reaches);"
+            " 3072 recommended. See vllm/models/deepseek_v41/prefill_skip.py."
+        ),
+        category="tuning",
+        declared_default="'0'",
+        effective_default="'0'",
+        automatic_conditions=(),
+        acceleration_paths=(),
+        user_visible=False,
+    ),
+    "VLLM_V41_PRUNE_MIN_K": env_var(
+        lambda: os.getenv("VLLM_V41_PRUNE_MIN_K", "3"),
+        description=(
+            "Experimental DS-V4.1 lossy decode expert top-p prune: "
+            "never fewer kept routed experts per row, 1..6."
+        ),
+        category="experimental",
+        declared_default="'3'",
+        effective_default="'3'",
+        automatic_conditions=(),
+        acceleration_paths=(),
+        user_visible=False,
+    ),
+    "VLLM_V41_PRUNE_MIN_W": env_var(
+        lambda: os.getenv("VLLM_V41_PRUNE_MIN_W", "0"),
+        description=(
+            "Experimental DS-V4.1 lossy decode expert top-p prune: "
+            "routed-weight fraction floor, [0, 1]; 0 = off."
+        ),
+        category="experimental",
+        declared_default="'0'",
+        effective_default="'0'",
+        automatic_conditions=(),
+        acceleration_paths=(),
+        user_visible=False,
+    ),
+    "VLLM_V41_PRUNE_RENORM": env_var(
+        lambda: os.getenv("VLLM_V41_PRUNE_RENORM", "kept"),
+        description=(
+            "Experimental DS-V4.1 lossy decode expert top-p prune: "
+            "kept (rescale kept weights) or orig."
+        ),
+        category="experimental",
+        declared_default="'kept'",
+        effective_default="'kept'",
+        automatic_conditions=(),
+        acceleration_paths=(),
+        user_visible=False,
+    ),
+    "VLLM_V41_PRUNE_TOPP": env_var(
+        lambda: os.getenv("VLLM_V41_PRUNE_TOPP", "0"),
+        description=(
+            "Experimental DS-V4.1 lossy decode expert top-p prune: "
+            "routed mass kept per decode row, (0, 1); 0 = off."
+        ),
+        category="experimental",
+        declared_default="'0'",
+        effective_default="'0'",
+        automatic_conditions=(),
+        acceleration_paths=(),
+        user_visible=False,
+    ),
+    "VLLM_V41_RING_REACH": env_var(
+        lambda: os.getenv("VLLM_V41_RING_REACH", "124"),
+        description=(
+            "DS-V4.1 session prefix: a hit is admitted only within this many positions"
+            " of the last processed position (window rings hold 256; 5 drafts reach +4;"
+            " 1Cat #1341). Old value 128."
+        ),
+        category="configuration",
+        declared_default="'124'",
+        effective_default="'124'",
+        automatic_conditions=(),
+        acceleration_paths=(),
+        user_visible=False,
+    ),
     "VLLM_V41_ROUTED_PREFILL_MAX": env_var(
         lambda: os.getenv("VLLM_V41_ROUTED_PREFILL_MAX", "1536"),
         description=(
@@ -7757,6 +9102,32 @@ environment_variables: dict[str, Callable[[], Any]] = {
     "VLLM_V41_ROUTER_FUSED": env_var(
         lambda: os.getenv("VLLM_V41_ROUTER_FUSED", "1"),
         description=("DS-V4.1 SM70 runtime switch (developer)."),
+        category="tuning",
+        declared_default="'1'",
+        effective_default="'1'",
+        automatic_conditions=(),
+        acceleration_paths=(),
+        user_visible=False,
+    ),
+    "VLLM_V41_ROUTE_FAST": env_var(
+        lambda: os.getenv("VLLM_V41_ROUTE_FAST", "0"),
+        description=(
+            "DS-V4.1 router floor (bit-equal routes): "
+            "1 = int32 ids and one packed max per pick."
+        ),
+        category="tuning",
+        declared_default="'0'",
+        effective_default="'0'",
+        automatic_conditions=(),
+        acceleration_paths=(),
+        user_visible=False,
+    ),
+    "VLLM_V41_ROUTE_WARPS": env_var(
+        lambda: os.getenv("VLLM_V41_ROUTE_WARPS", "1"),
+        description=(
+            "DS-V4.1 router floor (bit-equal routes): "
+            "warps for VLLM_V41_ROUTE_FAST."
+        ),
         category="tuning",
         declared_default="'1'",
         effective_default="'1'",
@@ -8047,16 +9418,28 @@ environment_variables: dict[str, Callable[[], Any]] = {
         acceleration_paths=(),
         user_visible=False,
     ),
+    "VLLM_V41_TP_EXACT_SUM": env_var(
+        lambda: os.getenv("VLLM_V41_TP_EXACT_SUM") == "1",
+        description="Use fixed-order FP32 accumulation for ordinary TP4 sums.",
+        category="tuning",
+        declared_default="False",
+        effective_default="False",
+        automatic_conditions=(),
+        acceleration_paths=(),
+        user_visible=False,
+    ),
     "VLLM_INPLACE_AR_MIN": env_var(
-        lambda: os.getenv("VLLM_INPLACE_AR_MIN", "4194304"),
+        lambda: os.getenv("VLLM_INPLACE_AR_MIN")
+        or ("4194304" if os.getenv("VLLM_V41_PACKED_KV") == "1" else "0"),
         description=(
             "All-reduce large (prefill) temporaries in place at or above this many "
-            "elements; 0 disables."
+            "elements; 0 disables. The all_reduce op is declared out-of-place, so "
+            "only the DeepSeek-V4.1 packed-KV prefill defaults to 4194304."
         ),
         category="tuning",
-        declared_default="'4194304'",
-        effective_default="'4194304'",
-        automatic_conditions=(),
+        declared_default="'0'",
+        effective_default="'0'",
+        automatic_conditions=("'4194304' with VLLM_V41_PACKED_KV=1",),
         acceleration_paths=(),
         user_visible=False,
     ),
@@ -8092,6 +9475,19 @@ environment_variables: dict[str, Callable[[], Any]] = {
         category="tuning",
         declared_default="None",
         effective_default="None",
+        automatic_conditions=(),
+        acceleration_paths=(),
+        user_visible=False,
+    ),
+    "VLLM_V41_MARKOV_SHARD": env_var(
+        lambda: os.getenv("VLLM_V41_MARKOV_SHARD", "0"),
+        description=(
+            "Experimental DS-V4.1 DSpark: 1 = one-request greedy drafts from "
+            "vocabulary shards (markov_shard.py); read in models/deepseek_v41/dspark.py."
+        ),
+        category="experimental",
+        declared_default="'0'",
+        effective_default="'0'",
         automatic_conditions=(),
         acceleration_paths=(),
         user_visible=False,
@@ -16442,6 +17838,23 @@ environment_variables: dict[str, Callable[[], Any]] = {
         acceleration_paths=(),
         user_visible=True,
     ),
+    "VLLM_WEIGHT_LOAD_MAX_SPLIT_SCOPE": env_var(
+        _get_weight_load_max_split_scope,
+        description=(
+            "Temporarily set the CUDA allocator max_split_size_mb to 20 during "
+            "model loading, preserving the other allocator options. Disabled "
+            "by default with expandable_segments:True, enabled otherwise. "
+            "Set 0 or 1 to override. Does not change SM70 warmup scoping."
+        ),
+        category="configuration",
+        declared_default="auto",
+        effective_default="False with expandable_segments:True, otherwise True",
+        automatic_conditions=(
+            "Disabled when the effective allocator enables expandable segments.",
+        ),
+        acceleration_paths=(),
+        user_visible=True,
+    ),
     # Disable using pytorch's pin memory for CPU offloading.
     "VLLM_WEIGHT_OFFLOADING_DISABLE_PIN_MEMORY": env_var(
         lambda: bool(int(os.getenv("VLLM_WEIGHT_OFFLOADING_DISABLE_PIN_MEMORY", "0"))),
@@ -20263,19 +21676,30 @@ def compile_factors(kernel_config=None, *, vllm_config=None) -> dict[str, object
     hash everything else. This keeps the cache key aligned across workers."""
 
     ignored_factors: set[str] = {
+        # The compiled all-reduce op calls the selected communicator at runtime.
+        "VLLM_V41_TP_EXACT_SUM",
         "VLLM_INPLACE_AR_MIN",
         "VLLM_PYNCCL_ALLGATHER",
         "VLLM_V41_ATTN_TIMING",
         "VLLM_V41_MARKOV_FUSED",
+        "VLLM_V41_MARKOV_SHARD",
         "VLLM_SM70_MXFP4_GROUPED_ANY",
         "VLLM_V41K_LIB",
         "VLLM_V41_ACT_PROGRAMS",
         "VLLM_V41_ASYNC",
+        "VLLM_V41_ASYNC_EOR_GUARD",
         "VLLM_V41_ASYNC_EVICT",
         "VLLM_V41_ATTN_FUSED",
         "VLLM_V41_COL_B",
         "VLLM_V41_COL_BLOCK",
         "VLLM_V41_COL_PROJ",
+        "VLLM_V41_COUPLED_DRAFTS",
+        "VLLM_V41_COUPLED_DRAFT_TEMP",
+        "VLLM_V41_COUPLED_LOCAL",
+        "VLLM_V41_COUPLED_LOCAL_CHECK",
+        "VLLM_V41_COUPLED_SHARD",
+        "VLLM_V41_COUPLED_SHARD_CHECK",
+        "VLLM_V41_COUPLED_TRACE",
         "VLLM_V41_COL_W",
         "VLLM_V41_COORD_DEBUG",
         "VLLM_V41_DENSE_TM",
@@ -20295,6 +21719,9 @@ def compile_factors(kernel_config=None, *, vllm_config=None) -> dict[str, object
         "VLLM_V41_FREE_SLOTS",
         "VLLM_V41_FUSED_SPARSE",
         "VLLM_V41_FUSED_SPARSE_MIN",
+        "VLLM_V41_FUSE_ATTN_POST",
+        "VLLM_V41_FUSE_ATTN_PREP",
+        "VLLM_V41_FUSE_TRANSITION",
         "VLLM_V41_GATE_BF16",
         "VLLM_V41_GATHER_WPD",
         "VLLM_V41_HC_COLS",
@@ -20307,22 +21734,41 @@ def compile_factors(kernel_config=None, *, vllm_config=None) -> dict[str, object
         "VLLM_V41_HC_V3",
         "VLLM_V41_HC_V3_GROUPS",
         "VLLM_V41_HC_WINDOW",
+        "VLLM_V41_MHC_LIB",
+        "VLLM_V41_MHC_PREFILL",
+        "VLLM_V41_HOT_REFILL",
         "VLLM_V41_HITLOG_RELAXED",
         "VLLM_V41_INDEX_DECODE_BLOCKS",
         "VLLM_V41_INDEX_TILE_MB",
         "VLLM_V41_INDEX_TOPK",
         "VLLM_V41_JOB_EVENTS",
+        "VLLM_V41_ENGRAM_GATHER_ROWS",
+        "VLLM_V41_PREFILL_SCRATCH_REUSE",
+        "VLLM_V41_PREFILL_WOA_BATCHED",
         "VLLM_V41_KV_HOT_POSITIONS",
         "VLLM_V41_MAX_LEN",
         "VLLM_V41_MISS_HIST",
+        "VLLM_V41_MULTI_SEQ",
+        "VLLM_V41_MULTI_SEQ_SINGLE_PREFILL_BUDGET",
+        "VLLM_V41_MULTI_SEQ_DECODE_TURNS",
+        "VLLM_V41_MULTI_SEQ_PREFILL_BURST",
+        "VLLM_V41_MULTI_SEQ_PREFILL_CHUNK",
         "VLLM_V41_PACKED_KV",
         "VLLM_V41_PLAN_STATS",
+        "VLLM_V41_PP_BOUNDARY_SIM",
+        "VLLM_V41_PP_KEEP_BATCH",
         "VLLM_V41_PRED_STATS",
         "VLLM_V41_PREFETCH",
         "VLLM_V41_PREFETCH_EVAL",
+        "VLLM_V41_PREFILL_IQ_GEMM",
+        "VLLM_V41_PREFILL_IQ_TILES",
+        "VLLM_V41_PREFILL_IQ_GRID",
+        "VLLM_V41_PREFILL_IQ_OBSERVE",
         "VLLM_V41_PREFILL_DMA",
         "VLLM_V41_PREFILL_GROUP",
+        "VLLM_V41_PREFILL_SKIP_ROWS",
         "VLLM_V41_PREFILL_TIMING",
+        "VLLM_V41_RING_REACH",
         "VLLM_V41_ROUTED_PREFILL_MAX",
         "VLLM_V41_ROUTER_FUSED",
         "VLLM_V41_ROUTE_TRACE",
@@ -20350,6 +21796,14 @@ def compile_factors(kernel_config=None, *, vllm_config=None) -> dict[str, object
         "VLLM_V41_WARM_TORCH_NCCL",
         "VLLM_V41_WINDOW_RING",
         "VLLM_V41_WOA_VIEWS",
+        # PP scheduling and transport run outside the compiled model.
+        "VLLM_V41_PP_CONTROL_AHEAD",
+        "VLLM_V41_PP_HOSTGAP_TIMING",
+        "VLLM_V41_PP_ALIGN_BURSTS",
+        "VLLM_V41_PP_GATHER6",
+        # These switches affect the API server's tokenizer and detokenizer only.
+        "VLLM_V41_DETOK_TAIL",
+        "VLLM_V41_ENCODING_1214",
         "MAX_JOBS",
         "VLLM_RPC_BASE_PATH",
         "VLLM_USE_MODELSCOPE",

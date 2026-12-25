@@ -6,6 +6,8 @@ Dequantization is local to each MMA tile. There is no second resident dense
 weight bank, and the checkpoint's native FP8 bytes/scales remain on device.
 """
 
+import os
+
 import torch
 
 import vllm.envs as envs
@@ -23,6 +25,9 @@ from vllm.models.deepseek_v4.common.ops.fp8_software import (
     fp8_e4m3fn_bits_to_fp32_bitcast,
 )
 from vllm.triton_utils import tl, triton
+
+# VLLM_V41_DRAFT_GEMV2 (lane drafter1103, draft_gemv.py): bitwise fp8_gemv2.
+_DRAFT_GEMV2 = os.getenv("VLLM_V41_DRAFT_GEMV2", "0") == "1"
 
 
 @triton.jit(do_not_specialize=["M"])
@@ -165,6 +170,8 @@ def fp8_block32_linear(x, weight, scales, bias=None, *, split_k=None):
         raise ValueError("V4.1 draft linear requires raw FP8/UE8M0 32x32 blocks")
     result = torch.empty(x.shape[0], weight.shape[0], dtype=x.dtype, device=x.device)
     if 1 <= x.shape[0] <= 8 and _gemv_ready():
+        if _DRAFT_GEMV2:
+            return _draft_gemv2(x, weight, scales, bias)
         # Bandwidth-bound small-M GEMV (exact e4m3 bit placement, FP32 sums).
         m, n, k = x.shape[0], weight.shape[0], x.shape[1]
         ctas = (n + 31) // 32
@@ -235,6 +242,12 @@ def fp8_block32_linear(x, weight, scales, bias=None, *, split_k=None):
     return result
 
 
+def _draft_gemv2(x, weight, scales, bias):
+    from .draft_gemv import gemv, gemv_split
+
+    return gemv(x, weight, scales, gemv_split(*weight.shape), bias)
+
+
 @register_weight_loader_v2_supported_method
 class V41Fp8LinearMethod(LinearMethodBase):
     def create_weights(
@@ -283,6 +296,10 @@ class V41Fp8LinearMethod(LinearMethodBase):
     def process_weights_after_loading(self, layer):
         if (layer.weight_scale_inv.view(torch.uint8) == 255).any():
             raise ValueError("Nonfinite UE8M0 scale in V4.1 draft weights")
+        if _DRAFT_GEMV2:
+            from .draft_gemv import register_counters
+
+            register_counters(layer.weight)
 
     def apply(self, layer, x, bias=None):
         return fp8_block32_linear(x, layer.weight, layer.weight_scale_inv, bias)

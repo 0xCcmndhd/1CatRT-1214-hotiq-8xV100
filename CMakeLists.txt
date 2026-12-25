@@ -310,17 +310,45 @@ endif()
 # _C extension
 #
 
-set(VLLM_EXT_SRC
-  "csrc/cuda_view.cu"
-  "csrc/quantization/fused_kernels/fused_silu_mul_block_quant.cu"
-  "csrc/quantization/activation_kernels.cu"
-  "csrc/cuda_utils_kernels.cu"
-  "csrc/custom_all_reduce.cu"
-  "csrc/torch_bindings.cpp"
-  "csrc/ple_disk_rows.cpp"
-  "csrc/ple_fast_lane.cpp"
-  "csrc/gguf_dmv13_pack.cpp"
-  "csrc/fused_deepseek_v4_qnorm_rope_kv_insert_kernel.cu")
+# activation_kernels.cu uses bf16 packed intrinsics that CUDA only exposes
+# for __CUDA_ARCH__ >= 800, and its DeepGEMM fp8 MoE paths are runtime-dead
+# on pre-SM80 architectures. On SM70-only builds exclude the file from _C and
+# compile out its op registrations in torch_bindings (see
+# VLLM_REGISTER_DEEPGEMM_MOE_OPS below) so the extension still links.
+set(_VLLM_HAS_SM80 OFF)
+if(CMAKE_CUDA_ARCHITECTURES)
+  foreach(_arch IN LISTS CMAKE_CUDA_ARCHITECTURES)
+    string(REGEX REPLACE "[^0-9].*$" "" _arch_num "${_arch}")
+    if(_arch_num GREATER_EQUAL 80)
+      set(_VLLM_HAS_SM80 ON)
+    endif()
+  endforeach()
+endif()
+
+if(_VLLM_HAS_SM80)
+  set(VLLM_EXT_SRC
+    "csrc/cuda_view.cu"
+    "csrc/quantization/fused_kernels/fused_silu_mul_block_quant.cu"
+    "csrc/quantization/activation_kernels.cu"
+    "csrc/cuda_utils_kernels.cu"
+    "csrc/custom_all_reduce.cu"
+    "csrc/torch_bindings.cpp"
+    "csrc/ple_disk_rows.cpp"
+    "csrc/ple_fast_lane.cpp"
+    "csrc/gguf_dmv13_pack.cpp"
+    "csrc/fused_deepseek_v4_qnorm_rope_kv_insert_kernel.cu")
+else()
+  set(VLLM_EXT_SRC
+    "csrc/cuda_view.cu"
+    "csrc/quantization/fused_kernels/fused_silu_mul_block_quant.cu"
+    "csrc/cuda_utils_kernels.cu"
+    "csrc/custom_all_reduce.cu"
+    "csrc/torch_bindings.cpp"
+    "csrc/ple_disk_rows.cpp"
+    "csrc/ple_fast_lane.cpp"
+    "csrc/gguf_dmv13_pack.cpp"
+    "csrc/fused_deepseek_v4_qnorm_rope_kv_insert_kernel.cu")
+endif()
 
 if(VLLM_GPU_LANG STREQUAL "CUDA")
   list(APPEND VLLM_EXT_SRC
@@ -368,9 +396,9 @@ if(VLLM_GPU_LANG STREQUAL "CUDA")
   set(VLLM_SM70_TURBOMIND_INCLUDE_DIRS "")
   cuda_archs_loose_intersection(SM70_TURBOMIND_ARCHS "7.0" "${CUDA_ARCHS}")
   if (SM70_TURBOMIND_ARCHS)
-    list(APPEND VLLM_EXT_SRC "csrc/sm70_ring_collectives.cu")
+    list(APPEND VLLM_EXT_SRC "csrc/sm70_ring_collectives.cu" "csrc/host_reduce.cu")
     set_gencode_flags_for_srcs(
-      SRCS "csrc/sm70_ring_collectives.cu"
+      SRCS "csrc/sm70_ring_collectives.cu" "csrc/host_reduce.cu"
       CUDA_ARCHS "${SM70_TURBOMIND_ARCHS}")
     set(VLLM_SM70_TURBOMIND_ROOT
         "${CMAKE_CURRENT_LIST_DIR}/csrc/sm70_turbomind")
@@ -449,6 +477,22 @@ if(VLLM_GPU_LANG STREQUAL "CUDA")
     set_gencode_flags_for_srcs(
       SRCS "${VLLM_SM70_TURBOMIND_SRCS}"
       CUDA_ARCHS "${SM70_TURBOMIND_ARCHS}")
+    # Turing runs this family through binary compatibility. Kernels built on
+    # the m16n8k8 MMA, which Volta lacks, ship sm_75 code even in a 7.0-only
+    # build; the dispatch reaches them only on SM75 devices.
+    set(VLLM_SM75_TURBOMIND_SRCS
+      "${VLLM_SM70_TURBOMIND_ROOT}/ops/fp8_qpn8_mma_sm75.cu"
+      "${VLLM_SM70_TURBOMIND_ROOT}/ops/paged_prefill_attention_sm75.cu"
+      "${VLLM_SM70_TURBOMIND_ROOT}/ops/indexer_prefill_scores_sm75.cu")
+    set_gencode_flags_for_srcs(
+      SRCS "${VLLM_SM75_TURBOMIND_SRCS}"
+      CUDA_ARCHS "7.5")
+    list(APPEND VLLM_SM70_TURBOMIND_SRCS "${VLLM_SM75_TURBOMIND_SRCS}")
+    # The grouped skinny MoE runs m16n8k8 fragments on SM75; its sm_75 image
+    # comes next to the sm_70 one (the flags append).
+    set_gencode_flags_for_srcs(
+      SRCS "${VLLM_SM70_TURBOMIND_ROOT}/ops/skinny_moe_qpn_sm70.cu"
+      CUDA_ARCHS "7.5")
     set_source_files_properties(
       csrc/torch_bindings.cpp
       PROPERTIES COMPILE_DEFINITIONS ENABLE_SM70_TURBOMIND=1)
@@ -753,6 +797,9 @@ define_extension_target(
 # driver API. This causes problems when linking with earlier versions of CUDA.
 # Setting this variable sidesteps the issue by calling the driver directly.
 target_compile_definitions(_C PRIVATE CUTLASS_ENABLE_DIRECT_CUDA_DRIVER_CALL=1)
+if(_VLLM_HAS_SM80)
+  target_compile_definitions(_C PRIVATE VLLM_REGISTER_DEEPGEMM_MOE_OPS=1)
+endif()
 if(VLLM_REGISTER_BASIC_ACTIVATION_IN_C)
   target_compile_definitions(_C PRIVATE VLLM_REGISTER_BASIC_ACTIVATION_IN_C=1)
 endif()

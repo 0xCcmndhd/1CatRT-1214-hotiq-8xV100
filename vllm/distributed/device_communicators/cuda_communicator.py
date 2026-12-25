@@ -29,7 +29,10 @@ logger = init_logger(__name__)
 _SM70_TP4_LONG_PREFILL_BUFFER_BYTES = 8192 * 5120 * 2
 
 
-_INPLACE_AR_MIN = int(__import__("os").environ.get("VLLM_INPLACE_AR_MIN", str(1 << 22)))
+# The all_reduce custom op is registered as out-of-place, so compiled graphs
+# may read its input again after the call; an in-place reduction hands those
+# readers the summed tensor. Only callers that opt in (see envs.py) use it.
+_INPLACE_AR_MIN = int(envs.VLLM_INPLACE_AR_MIN)
 
 
 class CudaCommunicator(DeviceCommunicatorBase):
@@ -80,6 +83,17 @@ class CudaCommunicator(DeviceCommunicatorBase):
             use_flashinfer_allreduce = bool(self._policy.flashinfer)
 
         self.use_custom_allreduce = use_custom_allreduce
+        self._use_exact_tp4_sum = (
+            self.world_size == 4
+            and "tp" in unique_name
+            and envs.VLLM_V41_TP_EXACT_SUM
+        )
+        if self._use_exact_tp4_sum and (
+            not current_platform.is_cuda() or not self.use_custom_allreduce
+        ):
+            raise RuntimeError(
+                "VLLM_V41_TP_EXACT_SUM=1 requires CUDA custom all-reduce on TP4."
+            )
         self.use_top1_custom_ar = use_top1_custom_ar
         self.use_sm70_awq_mlp_down_tile_ar = use_sm70_awq_mlp_down_tile_ar
         self.use_sm70_awq_mlp_down_tile_overlap = use_sm70_awq_mlp_down_tile_overlap
@@ -165,6 +179,12 @@ class CudaCommunicator(DeviceCommunicatorBase):
                     else 8192 * 1024
                 ),
                 long_prefill_fusion_enabled=use_sm70_tp4_long_prefill_fused_norm,
+                # Provisioned for the compact collectives although the user
+                # disabled custom all-reduce: do not trust the driver's P2P
+                # report alone. Some hosts report peer access whose direct
+                # peer stores never land, which would wedge these kernels.
+                verify_p2p=not use_custom_allreduce,
+                exact_tp4=self._use_exact_tp4_sum,
             )
 
             if current_platform.is_rocm():
@@ -199,6 +219,22 @@ class CudaCommunicator(DeviceCommunicatorBase):
         self.hc_ll_comm = Sm70HcLLCommunicator(
             self.cpu_group, self.device, self.unique_name
         )
+        self.host_reduce_comm = None
+        if "tp" in self.unique_name and self.world_size == 2:
+            from .host_reduce import HostReduceCommunicator
+
+            self.host_reduce_comm = HostReduceCommunicator(
+                self.cpu_group, self.device, self.unique_name
+            )
+        if self._use_exact_tp4_sum and (
+            self.ca_comm is None
+            or self.ca_comm.disabled
+            or not self.ca_comm.fully_connected
+        ):
+            raise RuntimeError(
+                "VLLM_V41_TP_EXACT_SUM=1 requires an enabled, fully connected "
+                "TP4 custom all-reduce communicator."
+            )
         if self.world_size > 1:
             self._log_all_reduce_backend_selection()
 
@@ -277,6 +313,7 @@ class CudaCommunicator(DeviceCommunicatorBase):
         all_potential_ar_backends = [
             "NCCL_SYMM_MEM",
             "SM70_RING",
+            "HOST_REDUCE",
             "QUICK_REDUCE",
             "FLASHINFER",
             "CUSTOM",
@@ -302,6 +339,11 @@ class CudaCommunicator(DeviceCommunicatorBase):
         )
         if self.ring_comm.status["enabled"]:
             enabled_ar_backends.append("SM70_RING")
+        if (
+            self.host_reduce_comm is not None
+            and self.host_reduce_comm.status["enabled"]
+        ):
+            enabled_ar_backends.append("HOST_REDUCE")
         if (
             self.pynccl_comm is not None
             and not self.pynccl_comm.disabled
@@ -334,11 +376,21 @@ class CudaCommunicator(DeviceCommunicatorBase):
             scope="global",
         )
 
-    def all_reduce(self, input_):
+    def all_reduce(self, input_: torch.Tensor) -> torch.Tensor:
+        if self._use_exact_tp4_sum:
+            assert self.ca_comm is not None
+            out = self.ca_comm.exact_tp4_all_reduce(input_)
+            self._collective_trace.record("custom_exact", input_)
+            return out
         ring_out = self.ring_comm.all_reduce(input_)
         if ring_out is not None:
             self._collective_trace.record("sm70_ring", input_)
             return ring_out
+        if self.host_reduce_comm is not None:
+            host_out = self.host_reduce_comm.all_reduce(input_)
+            if host_out is not None:
+                self._collective_trace.record("host_reduce", input_)
+                return host_out
         # since currently we perform copy input -> symm_input -> out-of-place AR
         # return symm_output, we don't need to check if input is symmetric
         if self.pynccl_comm is not None and should_nccl_symm_mem_allreduce(
@@ -476,7 +528,8 @@ class CudaCommunicator(DeviceCommunicatorBase):
             self.use_custom_allreduce
             and ca_comm is not None
             and ca_comm.sm70_tp4_push_buffer_ptrs is not None
-            and input_.shape[0] == 8
+            # One to four eight-row verifier blocks take the push kernels.
+            and input_.shape[0] in (8, 16, 24, 32)
             and ca_comm.can_sm70_tp4_all_reduce_gemma_rms_norm(input_, residual, weight)
         ):
             return ca_comm.sm70_tp4_all_reduce_gemma_rms_norm(
@@ -665,6 +718,9 @@ class CudaCommunicator(DeviceCommunicatorBase):
         ring_comm = getattr(self, "ring_comm", None)
         if ring_comm is not None:
             ring_comm.close()
+        host_reduce_comm = getattr(self, "host_reduce_comm", None)
+        if host_reduce_comm is not None:
+            host_reduce_comm.close()
         if self.pynccl_comm is not None:
             self.pynccl_comm.destroy()
             self.pynccl_comm = None

@@ -144,6 +144,11 @@ class AnthropicMessagesRequest(BaseModel):
         ),
     )
 
+    # Named so that they are refused, not dropped (AnthropicServingMessages.
+    # _refuse_dropped_fields): this route passes neither to the engine.
+    vllm_xargs: dict[str, Any] | None = None
+    cache_salt: str | None = None
+
     @field_validator("model")
     @classmethod
     def validate_model(cls, v):
@@ -260,3 +265,12 @@ class AnthropicCountTokensResponse(BaseModel):
 
     input_tokens: int
     context_management: AnthropicContextManagement | None = None
+
+
+class AnthropicTokenizeResponse(BaseModel):
+    """POST /v1/messages/tokenize: the prompt token ids /v1/messages would run
+    for the same body (the key ``ids`` as on the Sparks' route)."""
+
+    ids: list[int]
+    count: int
+    max_model_len: int

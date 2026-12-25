@@ -51,6 +51,7 @@ from vllm.model_executor.layers.ple_offload_layer import ple_offload_enabled
 from vllm.model_executor.warmup.kernel_warmup import kernel_warmup
 from vllm.platforms import current_platform
 from vllm.profiler.wrapper import CudaProfilerWrapper, TorchProfilerWrapper
+from vllm.runtime_resources import runtime_resources_for
 from vllm.sequence import IntermediateTensors
 from vllm.tasks import SupportedTask
 from vllm.tracing import instrument
@@ -61,6 +62,7 @@ from vllm.utils.torch_utils import (
     set_random_seed,
 )
 from vllm.v1.core.sched.output import GrammarOutput, SchedulerOutput
+from vllm.v1.core.sched.v41_multi_seq import turn_chunks
 from vllm.v1.kv_cache_interface import KVCacheConfig, KVCacheSpec
 from vllm.v1.outputs import (
     AsyncModelRunnerOutput,
@@ -68,6 +70,12 @@ from vllm.v1.outputs import (
     ModelRunnerOutput,
 )
 from vllm.v1.utils import compute_iteration_details, report_usage_stats
+from vllm.v1.worker.gpu.v41_pp_handoff import (
+    SWITCH as V41_LEAN_HANDOFF_SWITCH,
+    LeanHandoff,
+    handoff_options,
+    lean_handoff_enabled,
+)
 from vllm.v1.worker.utils import is_residual_scattered_for_sp
 from vllm.v1.worker.worker_base import CompilationTimes, WorkerBase
 from vllm.v1.worker.workspace import init_workspace_manager
@@ -113,6 +121,32 @@ class AsyncIntermediateTensors(IntermediateTensors):
         if name == "tensors" and not object.__getattribute__(self, "_comm_waited"):
             object.__getattribute__(self, "wait_for_comm")()
         return object.__getattribute__(self, name)
+
+
+def pp_recv_buffer_wait() -> bool:
+    """VLLM_V41_PP_RECV_BUFFER_WAIT: 1 or unset: a pipeline stage that is not
+    the first awaits its pending hand-off before the step that rewrites its
+    receive buffer (Worker._pp_send_overlaps). 0: the worker as it was (an
+    eager step's hand-off may run beside the next step on every stage), for
+    a boot that measures the wait's cost; VLLM_V41_PP_TURN_CHUNKS does not
+    start without the wait. Any other value refuses (the worker does not
+    start)."""
+    value = os.environ.get("VLLM_V41_PP_RECV_BUFFER_WAIT", "1")
+    if value not in ("0", "1"):
+        raise ValueError(
+            f"VLLM_V41_PP_RECV_BUFFER_WAIT must be 0 or 1, got {value!r}"
+        )
+    chunks = turn_chunks()  # a value the scheduler refuses stops the worker too
+    if value == "0" and chunks:
+        raise ValueError(
+            f"VLLM_V41_PP_TURN_CHUNKS={chunks} needs VLLM_V41_PP_RECV_BUFFER_WAIT "
+            "(with a prompt's last rows in several full-depth chunks the next "
+            "stage is at work when this one is ready for the chunk after)"
+        )
+    return value == "1"
+
+
+_PP_RECV_BUFFER_WAIT = pp_recv_buffer_wait()
 
 
 class Worker(WorkerBase):
@@ -164,6 +198,12 @@ class Worker(WorkerBase):
             raise ValueError(f"Unknown profiler type: {self.profiler_config.profiler}")
 
         self.use_v2_model_runner = vllm_config.use_v2_model_runner
+        self._v41_lean_enabled = lean_handoff_enabled(
+            os.environ.get(V41_LEAN_HANDOFF_SWITCH)
+        )
+        self._v41_handoff_options = handoff_options(self._v41_lean_enabled)
+        self._v41_lean_handoff: LeanHandoff | None = None
+        self._v41_lean_used = False
         self._ple_offload_worker_handle: Any | None = None
         self._ple_offload_spawn_config: VllmConfig | None = None
         if ple_policy(self.vllm_config).hybrid and not (
@@ -193,6 +233,10 @@ class Worker(WorkerBase):
                 )
         # pending non-blocking PP send work from the previous iteration
         self._pp_send_work: list[Handle] = []
+        # whether that send may still run while the next step computes
+        self._pp_send_overlaps_next_step = False
+        # VLLM_V41_PP_RECV_BUFFER_WAIT: its line is printed once per process
+        self._pp_recv_wait_logged = False
 
     def _has_ple_layers(self) -> bool:
         if not ple_offload_enabled(getattr(self, "vllm_config", None)):
@@ -386,6 +430,26 @@ class Worker(WorkerBase):
 
     @instrument(span_name="Init device")
     def init_device(self):
+        if self._v41_lean_enabled:
+            config = self.parallel_config
+            if (
+                not self.use_v2_model_runner
+                or not current_platform.is_cuda()
+                or not current_platform.is_device_capability((7, 0))
+                or config.distributed_executor_backend != "mp"
+                or config.pipeline_parallel_size not in (2, 3)
+                or config.enable_dbo
+                or config.ubatch_size > 1
+                or config.data_parallel_size != 1
+                or config.prefill_context_parallel_size != 1
+                or config.decode_context_parallel_size != 1
+                or self.vllm_config.compilation_config.pass_config.enable_sp
+                or not _PP_RECV_BUFFER_WAIT
+            ):
+                raise ValueError(
+                    f"{V41_LEAN_HANDOFF_SWITCH} requires the SM70 V2 multiprocess "
+                    "pipeline with receive-buffer waits and no DP, CP, SP, or DBO"
+                )
         if self.device_config.device_type == "cuda":
             # This env var set by Ray causes exceptions with graph building.
             os.environ.pop("NCCL_ASYNC_ERROR_HANDLING", None)
@@ -450,6 +514,11 @@ class Worker(WorkerBase):
             # take current memory snapshot
             self.init_snapshot = init_snapshot = MemorySnapshot(device=self.device)
             self.requested_memory = request_memory(init_snapshot, self.cache_config)
+            # Reuse the worker's one-time capacity/admission snapshot. Optional
+            # attention workspace policies must not probe free memory per call.
+            runtime_resources_for(self.vllm_config)["gpu_memory_budget_bytes"] = int(
+                self.requested_memory
+            )
             logger.debug("worker init memory snapshot: %r", self.init_snapshot)
             logger.debug(
                 "worker requested memory: %sGiB", format_gib(self.requested_memory)
@@ -489,9 +558,16 @@ class Worker(WorkerBase):
             self._maybe_get_memory_pool_context(tag="weights"),
             set_current_vllm_config(self.vllm_config),
             # 20 MiB is the minimum PyTorch allows for max_split_size_mb.
-            self._scoped_allocator_max_split(max_split_size_mb=20),
+            (
+                self._scoped_allocator_max_split(max_split_size_mb=20)
+                if envs.VLLM_WEIGHT_LOAD_MAX_SPLIT_SCOPE
+                else nullcontext()
+            ),
         ):
             self.model_runner.load_model(load_dummy_weights=load_dummy_weights)
+
+        if self._v41_lean_enabled:
+            self._init_v41_lean_handoff()
 
         if self._ple_offload_enabled:
             self.model_runner._setup_ple_offload(
@@ -504,6 +580,23 @@ class Worker(WorkerBase):
                 self.vllm_config.parallel_config,
                 self.model_runner.get_model(),
             )
+
+    def _init_v41_lean_handoff(self) -> None:
+        from vllm.models.deepseek_v41.model import DeepseekV41ForCausalLM
+
+        model = self.model_runner.get_model()
+        if not isinstance(model, DeepseekV41ForCausalLM):
+            raise ValueError(f"{V41_LEAN_HANDOFF_SWITCH} requires DeepSeek V4.1")
+        pp, tp = get_pp_group(), get_tp_group()
+        self._v41_lean_handoff = LeanHandoff(
+            pp,
+            tp,
+            model.model.stage,
+            self.device,
+            model.config.hidden_size,
+            self.scheduler_config.max_num_batched_tokens,
+            options=self._v41_handoff_options,
+        )
 
     def update_config(self, overrides: dict[str, Any]) -> None:
         self.model_runner.update_config(overrides)
@@ -1337,11 +1430,30 @@ class Worker(WorkerBase):
     def execute_model(
         self, scheduler_output: "SchedulerOutput"
     ) -> ModelRunnerOutput | AsyncModelRunnerOutput | None:
-        # ensure any previous non-blocking PP sends are complete
-        if self._pp_send_work:
-            for handle in self._pp_send_work:
-                handle.wait()
-            self._pp_send_work = []
+        if self._v41_lean_handoff is not None:
+            with self.annotate_profile(scheduler_output):
+                result = self._v41_lean_handoff.execute(
+                    scheduler_output, self.model_runner.execute_model, self._pp_send_overlaps
+                )
+            if not self._v41_lean_used and scheduler_output.total_num_scheduled_tokens:
+                self._v41_lean_used = True
+                logger.info(
+                    "%s=1 first forward (stage %d, TP rank %d)",
+                    V41_LEAN_HANDOFF_SWITCH,
+                    get_pp_group().rank_in_group,
+                    get_tp_group().rank_in_group,
+                )
+            return result
+
+        # A pending PP send whose tensors the next forward may overwrite (CUDA
+        # graph outputs) must finish before it. An eager step's outputs are
+        # fresh tensors the send holds, so that send overlaps the next step's
+        # compute and is awaited before the next send: the transfer of a
+        # prefill chunk no longer sits between two chunks on every stage
+        # (DeepSeek-V4 PP5, 1020-token chunks: 4.1-5.2 s of 35.5 s per stage
+        # in NCCL, none of it beside compute).
+        if not self._pp_send_overlaps_next_step:
+            self._wait_pp_sends()
 
         intermediate_tensors = None
         forward_pass = scheduler_output.total_num_scheduled_tokens > 0
@@ -1428,9 +1540,14 @@ class Worker(WorkerBase):
             and not get_pp_group().is_last_rank
         )
 
+        self._wait_pp_sends()
+        static_transfer = self._use_sm70_static_pp_hidden_transfer(num_scheduled_tokens)
+        self._pp_send_overlaps_next_step = self._pp_send_overlaps(
+            num_scheduled_tokens, static_transfer
+        )
         # The exact SM70 B1 path sends the replicated tensor directly into
         # the next stage's persistent graph-input buffer without CPU metadata.
-        if self._use_sm70_static_pp_hidden_transfer(num_scheduled_tokens):
+        if static_transfer:
             if not self._is_static_pp_hidden_tensor_dict(
                 output.tensors, num_scheduled_tokens
             ):
@@ -1447,6 +1564,49 @@ class Worker(WorkerBase):
             )
 
         return None
+
+    def _pp_send_overlaps(self, num_tokens: int, static_transfer: bool) -> bool:
+        """Whether this step's PP send may still run while the next step
+        computes: only an eager step (more tokens than the largest captured
+        graph) sends fresh tensors that no later forward overwrites."""
+        compilation_config = self.vllm_config.compilation_config
+        largest_graph = compilation_config.max_cudagraph_capture_size or 0
+        if not get_pp_group().is_first_rank:
+            # VLLM_V41_PP_RECV_BUFFER_WAIT (on unless 0): a stage that is not
+            # the first receives its residual into the runner's one
+            # persistent buffer, and a model that expands it in place
+            # (DeepSeek-V4.1) hands that same buffer on: its send is NOT of
+            # fresh tensors. The next step's receive is copied into that
+            # buffer before this send would be awaited (it is awaited before
+            # the next SEND), so another request's decode step, or the next
+            # chunk, could replace rows the next stage has not taken yet;
+            # only the stages' timing kept the two apart. With the wait the
+            # hand-off is awaited before the step that rewrites the buffer.
+            # A wait changes no value. The first stage's residual is a new
+            # tensor each forward: it keeps its overlap.
+            if not getattr(self, "_pp_recv_wait_logged", False):
+                # One line per process, at its first hand-off: plain
+                # logger.info behind a flag on the worker. (It was a
+                # logger.info_once, whose default scope prints only in the
+                # node's first local rank: a first-stage worker, which never
+                # reaches this branch. The line never printed.)
+                self._pp_recv_wait_logged = True
+                logger.info(
+                    "VLLM_V41_PP_RECV_BUFFER_WAIT=%d (worker): this stage %s.",
+                    int(_PP_RECV_BUFFER_WAIT),
+                    "awaits its pipeline hand-off before its next step"
+                    if _PP_RECV_BUFFER_WAIT
+                    else "may send its pipeline hand-off beside its next step "
+                    "(the worker as it was)",
+                )
+            if _PP_RECV_BUFFER_WAIT:
+                return False
+        return not static_transfer and num_tokens > largest_graph
+
+    def _wait_pp_sends(self) -> None:
+        for handle in self._pp_send_work:
+            handle.wait()
+        self._pp_send_work = []
 
     def take_draft_token_ids(self) -> DraftTokenIds | None:
         return self.model_runner.take_draft_token_ids()
@@ -1679,6 +1839,9 @@ class Worker(WorkerBase):
 
     def shutdown(self) -> None:
         from vllm.v1.worker.gpu.shutdown import log_loaded_attention_route_summaries
+
+        if self._v41_lean_handoff is not None:
+            self._v41_lean_handoff.close()
 
         log_loaded_attention_route_summaries(self.vllm_config)
         # has_kv_transfer_group can be None during interpreter shutdown.
