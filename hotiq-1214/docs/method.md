@@ -27,9 +27,11 @@ nokeep labs' 22.65 MB overlay is a rank-3 directional edit. It edits:
 - 1,856 expert `w2` tensors: 64 experts in each of layers 10–38;
 - 22 attention `wo_b` tensors;
 - 29 shared-expert `w2` tensors;
-- 29 router biases.
+- 62 F32 router biases: 31 layers × 2 (`exp_probs_b.bias` and `exp_probs_b_vl.bias`).
 
-Layer 8 has zero scales and is not edited.
+Layer 8 has zero scales and is not edited. The overlay itself is a rank-3 edit: per
+layer a basis `B` (3×5120), scales `s_attn` / `s_routed` / `s_shared` (3 each), the
+64-expert selection, the gate-bias delta, and the `wob` / `sh` U/V factors.
 
 S2 applies it in three places:
 
