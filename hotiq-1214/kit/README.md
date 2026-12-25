@@ -17,6 +17,7 @@ and the other variables at the top of each script for your own layout.
 | `build/rebuild_records_unbound.py` | Unbound: rebuild the edited expert records (w2 of 64 experts in layers 10–38) |
 | `build/patch_unbound_s2.py` | Unbound: dense patch of the GGUF shards (attention wo_b, shared-expert w2, router biases) |
 | `build/verify_shard_copy.py` | verify the patched shard copy against the source |
+| `build/apply_delta.py` | check / apply / verify the Unbound delta (safetensors) against the stock files |
 | `tally/collect_tally.py`, `tally_campaign.py`, `tally_build.py` | the routing tally: collect stats, campaign, build the planner tally |
 | `tally/tally-real-20261225.npz` | S1's real routing tally (stock) |
 | `tally/tally-placeholder.npz` | S0's placeholder tally |
