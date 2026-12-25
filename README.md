@@ -15,7 +15,8 @@ Volta sPLIt, Volta Max uPLIft and AmPLIfy kit `PP3KIT23-over-cut` stack and our
 The build serves the 763B DeepSeek-V4.1-Flash-1214 mixture of experts (40 layers,
 384 routed experts per layer, Engram tables on layers 1 and 14) on eight
 V100-SXM2-32GB cards in two pipeline stages of four (PP2×TP4), with the DSpark-5
-drafter. The most-routed experts are kept at exact MXFP4 4-bit as separate records
+drafter. The model files are on Hugging Face:
+[0xCcmndhd/DeepSeek-V4.1-Flash-1214-hotiq-unbound](https://huggingface.co/0xCcmndhd/DeepSeek-V4.1-Flash-1214-hotiq-unbound). The most-routed experts are kept at exact MXFP4 4-bit as separate records
 and the rest at IQ2_XXS from ISTA-DASLab's GSQ-RCO GGUF ("hot_iq"). It runs the
 stock model and the **Unbound** build (nokeep labs' overlay applied to the weights).
 
