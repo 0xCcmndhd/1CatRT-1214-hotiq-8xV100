@@ -219,5 +219,6 @@ v100-skinny contributors; ggml for the GGUF container and the IQ formats.
 ## Status
 
 The engine tree, the `hotiq-1214` overlay, the kit, the tests and the docs are here.
-The Hugging Face model repository and the model card are being prepared. See
-`TODO.md` for what remains.
+The model files are on Hugging Face:
+[0xCcmndhd/DeepSeek-V4.1-Flash-1214-hotiq-unbound](https://huggingface.co/0xCcmndhd/DeepSeek-V4.1-Flash-1214-hotiq-unbound).
+See `TODO.md` for what remains.
