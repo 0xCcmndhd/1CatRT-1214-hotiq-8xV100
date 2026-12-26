@@ -24,6 +24,9 @@ and the other variables at the top of each script for your own layout.
 | `harness/fidelity_run.py`, `fidelity_compare.py`, `paired_probes.py`, `prompts.json` | the fidelity and compliance harness |
 | `requirements-venv.txt` | the venv pins (from Volta sPLIt) |
 
+`run_1214.sh` sets `VLLM_V41_PREFILL_IQ_TILES` and `VLLM_V41_PREFILL_IQ_GRID` after
+`rec.env`; they override the `rec.env` values.
+
 The serve profiles, `env.sh`, `run_1214.sh` and `rollback.sh` derive from PLI's
 Volta sPLIt / AmPLIfy configs and scripts (Apache-2.0, Copyright 2026 Proprietary
 Legal Intelligence LLC); our changes are marked.
