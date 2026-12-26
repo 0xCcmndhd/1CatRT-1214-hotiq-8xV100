@@ -77,3 +77,8 @@ split constants are checked against the tensor's total; a wrong total is rejecte
 The engine uses atomic-add allreduce, so the reduction order differs between
 processes. Two captures from the same server process are bit-identical; two fresh
 boots differ slightly (PPL within 0.2%, top-1 agreement 94.1–99.6%).
+
+## The reconstruction
+
+How the tree relates to the public upstream (what reproduces exactly and what does
+not) is in `reconstruction.md`.

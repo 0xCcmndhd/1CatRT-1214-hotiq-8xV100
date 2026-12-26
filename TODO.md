@@ -41,7 +41,7 @@ Status as of 2026-12-26. Done items are kept for the record.
 
 ## 4. Verification
 
-- [ ] V1 The reconstruction diff is clean and our delta is fully explained (delta identified; write-up pending).
+- [x] V1 The reconstruction diff is clean and our delta is fully explained: `hotiq-1214/docs/reconstruction.md` (sPLIt 49 → `b0d692425297`; + 0050–0059 → `e082b9540245`; uPLIft partial; kit base `f20d155` not public; 48 differing files = kit rows + the 12 delta files, 0 unexplained).
 - [ ] V2 Applying our delta to the reconstructed upstream gives a tree identical to the live engine.
 - [ ] V3 A fresh record build from stock reproduces our records (done once 2026-12-24; rerun if disk allows).
 - [x] V4 Uploaded files verify by checksum: Hub LFS sha256 matches SHA256SUMS for all 175 repo files (server-side; a full re-download was not done).
