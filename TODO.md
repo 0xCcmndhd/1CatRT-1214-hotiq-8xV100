@@ -17,7 +17,7 @@ Status as of 2026-12-26. Done items are kept for the record.
 - [x] A1 Reconstruct the upstream stack in scratch: sPLIt reproduces exactly; uPLIft and kit 23 do not compose (their base `f20d155` is not public); our delta identified: 12 engine files.
 - [x] A2 Delta overlay: `hotiq-1214/` (MANIFEST, apply.sh, rollback.sh, patches/, files/), self-tested.
 - [ ] A3 Document the kit files that differ from the published kit (`engram_io`, `attention_ops`, `kv_store` = ours; rebuilt libraries; withheld store modules).
-- [ ] A4 Build: venv lockfile (in kit), compiled extensions rebuilt from the tree (pending).
+- [x] A4 Build: venv lockfile (in kit), compiled extensions rebuilt from the tree — walked 2026-12-26 in `/opt/1cat/a4-walk`: clone, AmPLIfy `91bb283`, venv, wheel (286 MB), v41idx/v41pidx/v41k/v41prefmoe, 10 kit libs, copy, import check 12/12, digest checks pass.
 - [x] A5 Stock hot_iq: record builder, profile templates, launch script, tally method (scripts in `kit/`; docs written).
 - [x] A6 Unbound overlay: dense patcher, expert-record rebuild, verification scripts (scripts in `kit/`; docs written).
 - [x] A7 Harness: fidelity run/compare, paired compliance probes, tally campaign and build (in `kit/`).
@@ -57,7 +57,8 @@ Status as of 2026-12-26. Done items are kept for the record.
 - [x] Doc drift: 62 F32 router biases, 30 rounds/s, round time S0→S1, S0 speed row, redo wording, PPL precision, captures published, card verify step.
 - [x] Licence/credit: overlay licence split, in-file change notices, PLI and LibertAIDAI credits, `LICENSE-DeepSeek`, SHA256SUMS additions.
 - [x] Smaller: `test_config.py` relaxed, profiles bind 127.0.0.1, `run_1214.sh` state dir, build script paths env-overridable.
-- [ ] Walk the clone-and-go path (A4, V2, V3).
+- [x] Walk the clone-and-go path: A4 done 2026-12-26 (`/opt/1cat/a4-walk`); V2/V3 remain.
+- [x] A4 findings, fixed in `RUNNING.md`: build deps (patchelf is not in `requirements-venv.txt`) and venv bin on PATH for `setup.py`; `mkdir -p benchmarks/deepseek_v41/v41k/build`; copy the 10 kit libs into both trees at the MANIFEST paths; **the `.sha256` pins are path-dependent** (the build embeds the venv include paths) so a build from another `ENGINE_HOME` raises a digest mismatch at load — rewrite the pins after building.
 - [ ] KV divergence measurement (debug dump hook in `kv_store.py`, S1 vs S2).
 - [ ] Stock-records repository (option B, 300 GB) for the delta route.
 - [ ] Dead code in `patch_unbound_s2.py` and `rebuild_records_unbound.py`.
