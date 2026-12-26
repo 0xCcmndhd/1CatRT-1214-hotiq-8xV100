@@ -26,11 +26,11 @@ Status as of 2026-12-25 (late). Done items are kept for the record.
 
 ## 2. Track B: the model (Hugging Face)
 
-- [ ] B1 Contents: patched GGUF shards (139 GB), MXFP4 expert records (300 GB), manifest, tallies, tokenizer/config.
+- [x] B1 Contents: patched GGUF shards (139 GB), MXFP4 expert records (300 GB), manifest, tallies, tokenizer/config — uploaded to `0xCcmndhd/DeepSeek-V4.1-Flash-1214-hotiq-unbound` (182 files, 452 GB).
 - [x] B2 Verify the publisher's current Engram file works: loader change (merged layout), boot test, live server on it.
-- [ ] B3 `delta/`: dense patch (870 MB), expert-record patch (3.2 GB), tallies.
-- [ ] B4 Model card.
-- [ ] B5 `SHA256SUMS`, upload, verify by re-download.
+- [x] B3 `delta/`: `dense.safetensors` (870 MB, 113 tensors), `experts.safetensors` (12.9 GB, 7,424 tensors), `apply_delta.py` (check/apply/verify), tallies.
+- [x] B4 Model card (README.md, nokeep/unsloth structure).
+- [x] B5 `SHA256SUMS.txt` (338 entries), upload, Hub LFS sha256 verified for all 167 repo files.
 
 ## 3. Documentation set
 
@@ -42,5 +42,5 @@ Status as of 2026-12-25 (late). Done items are kept for the record.
 - [ ] V1 The reconstruction diff is clean and our delta is fully explained (delta identified; write-up pending).
 - [ ] V2 Applying our delta to the reconstructed upstream gives a tree identical to the live engine.
 - [ ] V3 A fresh record build from stock reproduces our records (done once 2026-12-24; rerun if disk allows).
-- [ ] V4 Uploaded files verify by checksum after re-download.
+- [x] V4 Uploaded files verify by checksum: Hub LFS sha256 matches SHA256SUMS for all 167 repo files (server-side; a full re-download was not done).
 - [x] V5 Secrets scan of the whole tree (`make check`).
