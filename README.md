@@ -46,7 +46,7 @@ the capture files are in `hotiq-1214/docs/captures/` and the arithmetic in
 
 | Path | What it is |
 |---|---|
-| `vllm/`, `csrc/`, `benchmarks/`, `tests/`, `docs/`, … | the engine tree: 1CatRT V1 `899e9ed331` + Volta sPLIt @ `59db543` (49-patch series + production 0050–0059) + Volta Max uPLIft @ `ce26abe` + AmPLIfy kit `PP3KIT23-over-cut` @ `b9adbb5` (92 rows) + our delta |
+| `vllm/`, `csrc/`, `benchmarks/`, `tests/`, `docs/`, … | the engine tree: 1CatRT V1 `899e9ed331` + Volta sPLIt @ `ad365804d68f` (tree `1645235d39e7`; 49-patch series + production 0050–0059) + Volta Max uPLIft @ `be7fcc00f493` (tree `fd266e671684`) + AmPLIfy kit `PP3KIT23-over-cut` @ `91bb283cb018` (tree `7a2a44e8283c`, 92 rows) + our delta |
 | `hotiq-1214/` | **our delta overlay**: 12 files (6 modified, 6 stubs), `MANIFEST`, `apply.sh`, `rollback.sh`, `patches/`, `files/`, `LICENSE`, `NOTICE` |
 | `README.upstream.md` | 1Cat-LLM's original README, kept for reference |
 | `NOTICE` | upstream attributions |
@@ -193,7 +193,7 @@ publisher's Engram file and the old file give identical results on a fresh boot.
 
 - [1CatRT](https://github.com/1CatAI/1CatRT) (1CatAI): the engine; V1 is archived
   read-only on `release/v1.6`, V2 is the Rust rewrite.
-- [Volta sPLIt](https://github.com/ProprietaryLegal/Volta-8X-AmPLIfy-DeepSeek-V4.1-Flash-1214-EXL3-8xV100-SXM2-PP2xTP4) (renamed; the 1017 build is at commit `59db543`),
+- [Volta sPLIt](https://github.com/ProprietaryLegal/Volta-8X-AmPLIfy-DeepSeek-V4.1-Flash-1214-EXL3-8xV100-SXM2-PP2xTP4) (renamed; the 1017 build is at commit `ad365804d68f`, tree `1645235d39e7`),
   [Volta Max uPLIft](https://github.com/ProprietaryLegal/Volta-Max-uPLIft-FP4-DeepSeek-V4.1-Flash-1017-NVFP4-8xV100-SXM2-PP2xTP4),
   [Volta 12X AmPLIfy](https://github.com/ProprietaryLegal/Volta-12X-AmPLIfy-DeepSeek-V4.1-Flash-1214-NVFP4-12xV100-SXM2-PP3xTP4)
   (PLI Labs): the upstream kits this build stands on.

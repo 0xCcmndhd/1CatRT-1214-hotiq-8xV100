@@ -46,7 +46,7 @@ The scripts expect this layout under `ENGINE_HOME`:
     $ENGINE_HOME/src-pp2/      this repository (the engine tree)
     $ENGINE_HOME/.venv-pp2/    the venv
     $ENGINE_HOME/run-pp2/      runtime state and caches
-    $ENGINE_HOME/amply1214/    PLI's AmPLIfy repository at b9adbb5 (the kit's lib/ sources)
+    $ENGINE_HOME/amply1214/    PLI's AmPLIfy repository at 91bb283 (tree 7a2a44e8; the kit's lib/ sources)
     $ENGINE_HOME/kitlibs/      the ten kit libraries built from amply1214/kit/PP3KIT23-over-cut/lib
 
 ```bash
@@ -54,7 +54,7 @@ export ENGINE_HOME=/srv/hotiq-1214
 mkdir -p $ENGINE_HOME && cd $ENGINE_HOME
 git clone https://github.com/0xCcmndhd/1CatRT-1214-hotiq-8xV100 src-pp2
 git clone https://github.com/ProprietaryLegal/Volta-12X-AmPLIfy-DeepSeek-V4.1-Flash-1214-NVFP4-12xV100-SXM2-PP3xTP4 amply1214
-git -C amply1214 checkout b9adbb5
+git -C amply1214 checkout 91bb283
 mkdir -p run-pp2
 ```
 
@@ -86,9 +86,11 @@ The kit libraries are built from the AmPLIfy kit's `lib/` sources; the kit's
 `KITLIBS_OUT`.
 
 The upstream commits this tree is built on: 1CatRT V1 `899e9ed331`, Volta sPLIt
-`59db543`, Volta Max uPLIft `ce26abe`, AmPLIfy `b9adbb5` (kit `PP3KIT23-over-cut`,
-92 rows). The public AmPLIfy HEAD has since moved to a 176-row kit 23; check out
-`b9adbb5`.
+`ad365804d68f` (tree `1645235d39e7`), Volta Max uPLIft `be7fcc00f493` (tree
+`fd266e671684`), AmPLIfy `91bb283cb018` (tree `7a2a44e8283c`; kit `PP3KIT23-over-cut`,
+92 rows). The upstream histories were rewritten on 2026-12-26; the tree hashes are
+the stable identifiers. The public AmPLIfy HEAD has since moved to a 176-row kit 23;
+check out `91bb283`.
 
 ## 4. Pack the records
 

@@ -52,8 +52,8 @@ Status as of 2026-12-26. Done items are kept for the record.
 - [x] `apply_delta.py`: default copies the stock files; `--in-place` explicit; synthetic test.
 - [x] `check_secrets.sh`: host names removed; history rewritten and force-pushed.
 - [x] Issues and private vulnerability reporting enabled; root `SECURITY.md` ours; vLLM `FUNDING.yml` removed.
-- [x] Upstream pins: sPLIt `59db543`, uPLIft `ce26abe`, AmPLIfy `b9adbb5` (92 rows); renamed sPLIt link.
-- [x] `RUNNING.md`: `ENGINE_HOME` layout, AmPLIfy clone at `b9adbb5`, 127.0.0.1 profile note.
+- [x] Upstream pins: sPLIt `ad365804d68f` (tree `1645235d39e7`), uPLIft `be7fcc00f493` (tree `fd266e671684`), AmPLIfy `91bb283cb018` (tree `7a2a44e8283c`, 92 rows); renamed sPLIt link; upstream histories rewritten 2026-12-26, tree hashes are the stable ids.
+- [x] `RUNNING.md`: `ENGINE_HOME` layout, AmPLIfy clone at `91bb283`, 127.0.0.1 profile note.
 - [x] Doc drift: 62 F32 router biases, 30 rounds/s, round time S0→S1, S0 speed row, redo wording, PPL precision, captures published, card verify step.
 - [x] Licence/credit: overlay licence split, in-file change notices, PLI and LibertAIDAI credits, `LICENSE-DeepSeek`, SHA256SUMS additions.
 - [x] Smaller: `test_config.py` relaxed, profiles bind 127.0.0.1, `run_1214.sh` state dir, build script paths env-overridable.
