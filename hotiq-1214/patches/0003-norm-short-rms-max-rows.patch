@@ -1,6 +1,13 @@
 --- a/vllm/models/deepseek_v41/norm.py
 +++ b/vllm/models/deepseek_v41/norm.py
-@@ -43,3 +43,7 @@
+@@ -1,5 +1,6 @@
+ # SPDX-License-Identifier: Apache-2.0
+ # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
++# Modified by 0xCcmndhd (2026-12-25): short_rms_max_rows() returns 6 — see hotiq-1214/patches/
+ """One-launch FP32 RMS arithmetic for V4.1's short FP16 rows."""
+ 
+ import torch
+@@ -43,3 +44,7 @@
          enable_fp_fusion=False,
      )
      return output

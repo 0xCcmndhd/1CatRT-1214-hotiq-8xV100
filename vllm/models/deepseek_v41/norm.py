@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+# Modified by 0xCcmndhd (2026-12-25): short_rms_max_rows() returns 6 — see hotiq-1214/patches/
 """One-launch FP32 RMS arithmetic for V4.1's short FP16 rows."""
 
 import torch

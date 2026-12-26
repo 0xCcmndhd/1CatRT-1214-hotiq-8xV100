@@ -25,6 +25,7 @@ export VLLM_NVFP4_8R_STATS=1
 export VLLM_V41_INDEX_TILED_LIB="${ENGINE_HOME}/src-pp2/benchmarks/deepseek_v41/v41idx/build/v41idx.so"
 export VLLM_V41_INDEX_FUSE_LIB="${ENGINE_HOME}/src-pp2/benchmarks/deepseek_v41/v41pidx/build/v41pidx.so"
 export VLLM_V41K_LIB="${ENGINE_HOME}/src-pp2/benchmarks/deepseek_v41/v41k/build/v41k.so"
-mkdir -p "$RUN/state"
-setsid "$PY" -m vllm.entrypoints.openai.api_server --config "$RUN/${PROFILE:-serve-1214-hotiq.yaml}" > "$RUN/state/$name.log" 2>&1 &
-echo $! > "$RUN/state/$name.pid"; echo "serve pid/pgid $(cat "$RUN/state/$name.pid"), log $RUN/state/$name.log"
+STATE_DIR=${STATE_DIR:-$ENGINE_HOME/run-pp2/state}
+mkdir -p "$STATE_DIR"
+setsid "$PY" -m vllm.entrypoints.openai.api_server --config "$RUN/${PROFILE:-serve-1214-hotiq.yaml}" > "$STATE_DIR/$name.log" 2>&1 &
+echo $! > "$STATE_DIR/$name.pid"; echo "serve pid/pgid $(cat "$STATE_DIR/$name.pid"), log $STATE_DIR/$name.log"

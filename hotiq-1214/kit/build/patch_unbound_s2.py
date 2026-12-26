@@ -34,10 +34,10 @@ from gguf.constants import GGMLQuantizationType as T
 from dual_rtn_v2 import dequant_fp4_1x32, dequant_fp8_32x32
 
 GGUF_DIR = os.environ.get("GGUF_DIR", "/opt/1cat/unbound-build/gsq-rco-1214-unbound")
-CKPT = "/opt/model-tank/ct105/archive-20261224/dsv41-1214-unbound"
-OVERLAY = "/opt/1cat/unbound-build/nokeep-kit/deepseek_v41_1214_unbound_v2.safetensors"
+CKPT = os.environ.get("CKPT", "/opt/model-tank/ct105/archive-20261224/dsv41-1214-unbound")
+OVERLAY = os.environ.get("OVERLAY", "/opt/1cat/unbound-build/nokeep-kit/deepseek_v41_1214_unbound_v2.safetensors")
 IMATRIX = os.environ.get("IMATRIX", "/opt/1cat/unbound-build/imatrix_unsloth.gguf_file")
-LIBGGML = "/opt/1cat/unbound-build/llama.cpp/build/bin/libggml.so"
+LIBGGML = os.environ.get("LIBGGML", "/opt/1cat/unbound-build/llama.cpp/build/bin/libggml.so")
 
 l = ctypes.CDLL(LIBGGML)
 l.ggml_row_size.restype = ctypes.c_size_t

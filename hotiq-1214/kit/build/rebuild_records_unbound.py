@@ -13,11 +13,11 @@ import json, os, re, struct, sys, time
 from multiprocessing import Pool
 import numpy as np
 
-OLD = "/opt/1cat/unbound-build/experts-mxfp4-1214"
-NEW = "/opt/1cat/unbound-build/experts-mxfp4-1214-unbound"
-EDITED_CKPT = "/opt/model-tank/ct105/archive-20261224/dsv41-1214-unbound"
-STOCK_CKPT = "/opt/model-tank/dsv41-1214-base"
-OVERLAY = "/opt/model-tank/nokeep-kit/deepseek_v41_1214_unbound_v2.safetensors"
+OLD = os.environ.get("OLD_RECORDS", "/opt/1cat/unbound-build/experts-mxfp4-1214")
+NEW = os.environ.get("NEW_RECORDS", "/opt/1cat/unbound-build/experts-mxfp4-1214-unbound")
+EDITED_CKPT = os.environ.get("EDITED_CKPT", "/opt/model-tank/ct105/archive-20261224/dsv41-1214-unbound")
+STOCK_CKPT = os.environ.get("STOCK_CKPT", "/opt/model-tank/dsv41-1214-base")
+OVERLAY = os.environ.get("OVERLAY", "/opt/model-tank/nokeep-kit/deepseek_v41_1214_unbound_v2.safetensors")
 EXPERT_BYTES, TP, EXPERTS = 4_874_240, 4, 384
 ROWS, ROWS_TP, COLS_TP, SC_COLS, SC_TP = 5120, 2304, 288, 72, 18
 W2_BYTES = ROWS * 320 + ROWS * 20

@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+# Modified by 0xCcmndhd (2026-12-25): Engram shim for the llama.cpp-layout GGUF (fix 16) — see hotiq-1214/patches/
 """Resolve and validate GGUF checkpoint files before model allocation."""
 
 from pathlib import Path

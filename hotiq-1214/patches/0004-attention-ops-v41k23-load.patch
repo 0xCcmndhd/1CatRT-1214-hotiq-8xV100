@@ -1,6 +1,13 @@
 --- a/vllm/models/deepseek_v41/attention_ops.py
 +++ b/vllm/models/deepseek_v41/attention_ops.py
-@@ -1450,6 +1450,9 @@
+@@ -1,5 +1,6 @@
+ # SPDX-License-Identifier: Apache-2.0
+ # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
++# Modified by 0xCcmndhd (2026-12-25): v41k23.load() before gather_hot — see hotiq-1214/patches/
+ """FP16 paged latent caches and bounded sparse attention for local TP4."""
+ 
+ import contextlib
+@@ -1450,6 +1451,9 @@
              if decode and store.direct_decode:
                  if window != 128 or count != 512 or not ring:
                      raise ValueError("Direct decode requires the 128+512 resident packed layout")

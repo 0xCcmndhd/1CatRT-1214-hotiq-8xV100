@@ -26,7 +26,7 @@ Status as of 2026-12-25 (late). Done items are kept for the record.
 
 ## 2. Track B: the model (Hugging Face)
 
-- [x] B1 Contents: patched GGUF shards (139 GB), MXFP4 expert records (300 GB), manifest, tallies, tokenizer/config — uploaded to `0xCcmndhd/DeepSeek-V4.1-Flash-1214-hotiq-unbound` (182 files, 452 GB).
+- [x] B1 Contents: patched GGUF shards (139 GB), MXFP4 expert records (300 GB), Engram (110.6 GB), drafter (7.9 GB), imatrix, overlay, delta, tally, tokenizer/config — uploaded to `0xCcmndhd/DeepSeek-V4.1-Flash-1214-hotiq-unbound` (190 files, 571.43 GB).
 - [x] B2 Verify the publisher's current Engram file works: loader change (merged layout), boot test, live server on it.
 - [x] B3 `delta/`: `dense.safetensors` (870 MB, 113 tensors), `experts.safetensors` (12.9 GB, 7,424 tensors), `apply_delta.py` (check/apply/verify), tallies.
 - [x] B4 Model card (README.md, nokeep/unsloth structure).

@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+# Modified by 0xCcmndhd (2026-12-25): merged Engram layout (ISTA-DASLab current sidecar) — see hotiq-1214/patches/
 """One node-level Engram reader and bounded shared IQ4_NL row buffers."""
 
 import atexit

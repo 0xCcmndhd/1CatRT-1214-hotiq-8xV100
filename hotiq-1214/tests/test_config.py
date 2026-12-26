@@ -14,8 +14,8 @@ for key in ("model:", "hf-config-path:", "tokenizer:", "tokenizer-mode: deepseek
             "engram_path:", "nvfp4_8r_packs:", "nvfp4_8r_tally:",
             "nvfp4_8r_residency: hot_iq", "num_speculative_tokens: 5"):
     assert key in y, f"profile missing {key!r}"
-assert "engram-ista-current" in y and "DeepSeek-V4.1-Flash-1214-Engram-IQ4_NL.gguf" in y
-assert "gsq-rco-1214-unbound" in y and "experts-mxfp4-1214-unbound" in y
+assert "DeepSeek-V4.1-Flash-1214-Engram-IQ4_NL.gguf" in y
+assert "DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS-00001-of-00005.gguf" in y
 assert "tally-real-unbound.npz" in y
 
 b = open(os.path.join(OVERLAY, "kit/build/rebuild_records_unbound.py")).read()

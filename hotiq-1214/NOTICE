@@ -1,8 +1,10 @@
 hotiq-1214 — the delta overlay for DeepSeek-V4.1-Flash-1214 hot_iq on 8x V100-32GB
 Copyright (c) 2026 0xCcmndhd
 
-The files in this directory (patches/, files/, MANIFEST, apply.sh, rollback.sh,
-README.md) are offered under the MIT + NO CLAUDE License (MITNC-1.0); see LICENSE.
+The new files in this directory (patches 0007-0012, the scripts, MANIFEST, README.md)
+are offered under the MIT + NO CLAUDE License (MITNC-1.0); see LICENSE. Patches
+0001-0006 modify upstream Apache-2.0 files: those files remain Apache-2.0 and each
+carries an in-file change notice.
 
 They modify an engine tree that is not ours. That tree and its upstream kits keep
 their own licences and notices:

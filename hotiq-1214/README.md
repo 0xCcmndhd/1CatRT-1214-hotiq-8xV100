@@ -54,6 +54,8 @@ lines, see `patches/0005-kv-store-direct-decode.patch`.
 
 ## Licence
 
-The engine tree and the upstream kits are Apache-2.0. The files in this directory
-are ours and are offered under MIT + NO CLAUDE (MITNC-1.0); see `LICENSE` and
-`NOTICE`.
+The engine tree and the upstream kits are Apache-2.0. Patches 0001–0006 modify
+upstream Apache-2.0 files: those files remain Apache-2.0 and each carries an in-file
+change notice. Patches 0007–0012 are new files of ours, and the scripts in this
+directory are ours; they are offered under MIT + NO CLAUDE (MITNC-1.0); see `LICENSE`
+and `NOTICE`.

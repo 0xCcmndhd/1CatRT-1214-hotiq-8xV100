@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+# Modified by 0xCcmndhd (2026-12-25): direct_decode property on V41PackedKV — see hotiq-1214/patches/
 """V4.1 packed long-context KV (G4b), like Flash-Next's host KV.
 
 Compressed latents (FP4 + E4M3 scales, 288 B per row) live once in a shared

@@ -41,31 +41,54 @@ are byte-identical; only the header differs. Use the current file.
 
 ## 3. Build the engine
 
-The engine tree is this repository. Build it into its own venv (Python 3.12):
+The scripts expect this layout under `ENGINE_HOME`:
+
+    $ENGINE_HOME/src-pp2/      this repository (the engine tree)
+    $ENGINE_HOME/.venv-pp2/    the venv
+    $ENGINE_HOME/run-pp2/      runtime state and caches
+    $ENGINE_HOME/amply1214/    PLI's AmPLIfy repository at b9adbb5 (the kit's lib/ sources)
+    $ENGINE_HOME/kitlibs/      the ten kit libraries built from amply1214/kit/PP3KIT23-over-cut/lib
 
 ```bash
-python3.12 -m venv .venv-pp2
-.venv-pp2/bin/pip install -r hotiq-1214/kit/requirements-venv.txt
-.venv-pp2/bin/pip install torch==2.10.0+cu128 --index-url https://download.pytorch.org/whl/cu128
-# build the wheel from this tree (TORCH_CUDA_ARCH_LIST=7.0, CMAKE_CUDA_ARCHITECTURES=70, MAX_JOBS=4)
-TORCH_CUDA_ARCH_LIST=7.0 CMAKE_CUDA_ARCHITECTURES=70 MAX_JOBS=4 .venv-pp2/bin/pip install .
+export ENGINE_HOME=/srv/hotiq-1214
+mkdir -p $ENGINE_HOME && cd $ENGINE_HOME
+git clone https://github.com/0xCcmndhd/1CatRT-1214-hotiq-8xV100 src-pp2
+git clone https://github.com/ProprietaryLegal/Volta-12X-AmPLIfy-DeepSeek-V4.1-Flash-1214-NVFP4-12xV100-SXM2-PP3xTP4 amply1214
+git -C amply1214 checkout b9adbb5
+mkdir -p run-pp2
+```
+
+Build the venv at `$ENGINE_HOME/.venv-pp2` (Python 3.12):
+
+```bash
+python3.12 -m venv $ENGINE_HOME/.venv-pp2
+$ENGINE_HOME/.venv-pp2/bin/pip install -r $ENGINE_HOME/src-pp2/hotiq-1214/kit/requirements-venv.txt
+$ENGINE_HOME/.venv-pp2/bin/pip install torch==2.10.0+cu128 --index-url https://download.pytorch.org/whl/cu128
+# build the wheel from the tree (TORCH_CUDA_ARCH_LIST=7.0, CMAKE_CUDA_ARCHITECTURES=70, MAX_JOBS=4)
+cd $ENGINE_HOME/src-pp2 && TORCH_CUDA_ARCH_LIST=7.0 CMAKE_CUDA_ARCHITECTURES=70 MAX_JOBS=4 $ENGINE_HOME/.venv-pp2/bin/pip install .
 ```
 
 Then the compiled libraries:
 
 ```bash
 # the engine's own libraries (from the tree)
-(cd benchmarks/deepseek_v41/v41idx  && TORCH_CUDA_ARCH_LIST=7.0 ../../../../.venv-pp2/bin/python build.py)
-(cd benchmarks/deepseek_v41/v41pidx && TORCH_CUDA_ARCH_LIST=7.0 ../../../../.venv-pp2/bin/python build.py)
-(cd benchmarks/deepseek_v41/v41k    && TORCH_CUDA_ARCH_LIST=7.0 ../../../../.venv-pp2/bin/python build.py)
-(cd benchmarks/deepseek_v41/v41prefmoe && TORCH_CUDA_ARCH_LIST=7.0 ../../../../.venv-pp2/bin/python build.py)
+cd $ENGINE_HOME/src-pp2
+(cd benchmarks/deepseek_v41/v41idx  && TORCH_CUDA_ARCH_LIST=7.0 $ENGINE_HOME/.venv-pp2/bin/python build.py)
+(cd benchmarks/deepseek_v41/v41pidx && TORCH_CUDA_ARCH_LIST=7.0 $ENGINE_HOME/.venv-pp2/bin/python build.py)
+(cd benchmarks/deepseek_v41/v41k    && TORCH_CUDA_ARCH_LIST=7.0 $ENGINE_HOME/.venv-pp2/bin/python build.py)
+(cd benchmarks/deepseek_v41/v41prefmoe && TORCH_CUDA_ARCH_LIST=7.0 $ENGINE_HOME/.venv-pp2/bin/python build.py)
 # the ten kit libraries (from the AmPLIfy kit's lib/)
-ENGINE_HOME=<your engine home> bash hotiq-1214/kit/build/build_kitlibs.sh
+ENGINE_HOME=$ENGINE_HOME bash hotiq-1214/kit/build/build_kitlibs.sh
 ```
 
 The kit libraries are built from the AmPLIfy kit's `lib/` sources; the kit's
 `MANIFEST` pins their sha256. `build_kitlibs.sh` takes `ENGINE_HOME`, `KIT_LIB` and
 `KITLIBS_OUT`.
+
+The upstream commits this tree is built on: 1CatRT V1 `899e9ed331`, Volta sPLIt
+`59db543`, Volta Max uPLIft `ce26abe`, AmPLIfy `b9adbb5` (kit `PP3KIT23-over-cut`,
+92 rows). The public AmPLIfy HEAD has since moved to a 176-row kit 23; check out
+`b9adbb5`.
 
 ## 4. Pack the records
 
@@ -100,10 +123,12 @@ To collect a fresh tally on a running server: `collect_tally.py`, `tally_campaig
 ## 6. Launch
 
 ```bash
-cd hotiq-1214/kit/serve
-export ENGINE_HOME=<your engine home>
+cd $ENGINE_HOME/src-pp2/hotiq-1214/kit/serve
 PROFILE=serve-1214-hotiq-s2-ista.yaml bash run_1214.sh hotiq-s2-ista
 ```
+
+The published profile binds `127.0.0.1`; set `host: 0.0.0.0` if the server must be
+reachable from other hosts (put an authenticating proxy in front of it).
 
 `run_1214.sh` sources `env.sh` and `rec.env`, sets the switch set, and starts the
 server on `:18042`. The profile sets `max-model-len: 524288`, `max-num-seqs: 1`,

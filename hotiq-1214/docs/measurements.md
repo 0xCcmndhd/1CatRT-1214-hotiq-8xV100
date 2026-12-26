@@ -58,7 +58,9 @@ probes.
   PPL: the placeholder misroutes.
 - The Unbound overlay (S2) moves PPL by +0.4% / −0.1% / +0.5% vs S1 (code / tech /
   legal) and flips the paired probes from refused 15/15 to complied 15/15.
-- GPQA: 15/20 raw on S2; 19/20 after a redo.
+- GPQA: 15/20 raw on S2; the 5 unparsed answers were re-run and 4/5 were correct → 19/20.
+- PPL is shown to three decimals; fresh boots alone span 63.8–64.3 prose and 125.3–127.1
+  code, so treat the last digit as noise.
 
 ## Fresh-boot comparison
 

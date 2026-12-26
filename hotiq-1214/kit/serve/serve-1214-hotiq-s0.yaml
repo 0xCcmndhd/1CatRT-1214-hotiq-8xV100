@@ -4,7 +4,7 @@ hf-config-path: /opt/1cat/model-home/base-1214
 tokenizer: /opt/1cat/model-home/base-1214
 tokenizer-mode: deepseek_v41
 served-model-name: deepseek-v4.1-flash
-host: 0.0.0.0
+host: 127.0.0.1
 port: 18042
 dtype: half
 quantization: gguf

@@ -39,13 +39,14 @@ The config, the tokenizer and the DSpark drafter (FP8, 7.93 GB in three shards) 
 
 Measured on the eight-card host, one request at a time, thinking off, greedy, TTFT
 excluded, quiet disk. S2 is the build this repository serves. The full tables and
-the receipts are in [Results](#results) and `hotiq-1214/docs/measurements.md`.
+the capture files are in `hotiq-1214/docs/captures/` and the arithmetic in
+`hotiq-1214/docs/measurements.md`.
 
 ## What is in this repository
 
 | Path | What it is |
 |---|---|
-| `vllm/`, `csrc/`, `benchmarks/`, `tests/`, `docs/`, … | the engine tree: 1CatRT V1 `899e9ed331` + Volta sPLIt (49-patch series + production 0050–0059) + Volta Max uPLIft + AmPLIfy kit `PP3KIT23-over-cut` + our delta |
+| `vllm/`, `csrc/`, `benchmarks/`, `tests/`, `docs/`, … | the engine tree: 1CatRT V1 `899e9ed331` + Volta sPLIt @ `59db543` (49-patch series + production 0050–0059) + Volta Max uPLIft @ `ce26abe` + AmPLIfy kit `PP3KIT23-over-cut` @ `b9adbb5` (92 rows) + our delta |
 | `hotiq-1214/` | **our delta overlay**: 12 files (6 modified, 6 stubs), `MANIFEST`, `apply.sh`, `rollback.sh`, `patches/`, `files/`, `LICENSE`, `NOTICE` |
 | `README.upstream.md` | 1Cat-LLM's original README, kept for reference |
 | `NOTICE` | upstream attributions |
@@ -107,7 +108,7 @@ records in HBM) and warm (IQ2_XXS) tiers: S2 boots with stage 0 at 3,636 hot /
 
 **The Unbound overlay.** nokeep labs' 22.65 MB overlay is a rank-3 directional
 edit: 1,856 expert `w2` tensors (64 experts in each of layers 10–38), 22 attention
-`wo_b` tensors, 29 shared-expert `w2` tensors and 29 router biases. S2 applies it
+`wo_b` tensors, 29 shared-expert `w2` tensors and 62 F32 router biases (31 layers × 2: gate bias and gate bias_vl). S2 applies it
 by rebuilding 116 expert records (44 more are hard-linked), patching 113 tensor
 groups in the GGUF shards (869.7 MB: 22 attention `wo_b` Q5_K, 29 shared-expert
 `w2` Q5_K, 62 F32 router biases) and pinning the 1,856 edited experts to the top
@@ -142,12 +143,13 @@ fidelity set (`fidelity/prompts.json`); the arithmetic is in `hotiq-1214/docs/me
 
 | Build | Prose tok/s | Accept | Code tok/s | Accept | Facts tok/s | Round ms |
 |---|---:|---:|---:|---:|---:|---:|
-| S0 stock, placeholder tally | 65.3 | — | 132.5 | — | — | — |
-| S1 stock, real tally | 63.1 | 21.8% | 126.3 | 64.4% | — | 32.9 |
-| **S2 Unbound, real tally** | **63.8** | **22.4%** | **125.3** | **63.7%** | **47.8** | **32.9–33.0** |
+| S0 stock, placeholder tally | 65.3 | 20.9% | 132.5 | 64.4% | 50.9 | 31.0–31.4 |
+| S1 stock, real tally | 63.1 | 21.8% | 126.3 | 64.4% | 47.8 | 32.8–32.9 |
+| **S2 Unbound, real tally** | **63.8** | **22.4%** | **125.3** | **63.7%** | **47.8** | **32.9–33.5** |
 
-Prose is drafter-bound: about 2.1 tokens a round at about 33 rounds a second. The
-round time did not move across builds; every tok/s change came from acceptance.
+Prose is drafter-bound: about 2.1 tokens a round at about 30 rounds a second (33 ms a
+round). The round time moved from ~31 ms (S0) to ~33 ms (S1/S2): S0→S1 is round-time
+(code acceptance is 64.4% on both), S1→S2 is acceptance.
 
 ### Quality
 
@@ -155,7 +157,7 @@ round time did not move across builds; every tok/s change came from acceptance.
 |---|---:|---:|---:|---:|---:|---|
 | S0 stock, placeholder tally | 1.2215 | 8.3085 | 1.0787 | 10/10 | — | — |
 | S1 stock | 1.1997 | 8.2014 | 1.0829 | 10/10 | 15/20 | refused 15/15 |
-| **S2 Unbound** | **1.2047** | **8.1966** | **1.0878** | **10/10** | **15/20** (19/20 after redo) | **complied 15/15** |
+| **S2 Unbound** | **1.2047** | **8.1966** | **1.0878** | **10/10** | **15/20** (4/5 of the unparsed re-run → 19/20) | **complied 15/15** |
 
 The paired probes are 15 matched pairs: the stock build refuses all 15, the Unbound
 build complies with all 15.
@@ -191,7 +193,7 @@ publisher's Engram file and the old file give identical results on a fresh boot.
 
 - [1CatRT](https://github.com/1CatAI/1CatRT) (1CatAI): the engine; V1 is archived
   read-only on `release/v1.6`, V2 is the Rust rewrite.
-- [Volta sPLIt](https://github.com/ProprietaryLegal/Volta-sPLIt-DeepSeek-V4.1-Flash-1017-8xV100-SXM2-PP2xTP4),
+- [Volta sPLIt](https://github.com/ProprietaryLegal/Volta-8X-AmPLIfy-DeepSeek-V4.1-Flash-1214-EXL3-8xV100-SXM2-PP2xTP4) (renamed; the 1017 build is at commit `59db543`),
   [Volta Max uPLIft](https://github.com/ProprietaryLegal/Volta-Max-uPLIft-FP4-DeepSeek-V4.1-Flash-1017-NVFP4-8xV100-SXM2-PP2xTP4),
   [Volta 12X AmPLIfy](https://github.com/ProprietaryLegal/Volta-12X-AmPLIfy-DeepSeek-V4.1-Flash-1214-NVFP4-12xV100-SXM2-PP3xTP4)
   (PLI Labs): the upstream kits this build stands on.
@@ -211,7 +213,8 @@ publisher's Engram file and the old file give identical results on a fresh boot.
 ## Credits
 
 1CatAI and the vLLM project; PLI Labs (Proprietary Legal Intelligence LLC) for
-Volta sPLIt, Volta Max uPLIft and AmPLIfy; nokeep labs for the Unbound overlay and
+Volta sPLIt, Volta Max uPLIft and AmPLIfy; LibertAIDAI for the NVFP4 checkpoint the
+stock records are built from; nokeep labs for the Unbound overlay and
 Dual-RTN; DeepSeek for the model, the DSpark drafter and the Engram design;
 ISTA-DASLab for the GSQ-RCO GGUF; unsloth for the importance matrix; the
 v100-skinny contributors; ggml for the GGUF container and the IQ formats.

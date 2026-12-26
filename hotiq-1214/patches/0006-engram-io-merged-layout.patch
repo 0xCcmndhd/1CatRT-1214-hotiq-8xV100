@@ -1,6 +1,13 @@
 --- a/vllm/model_executor/layers/deepseek_v41_engram_io.py
 +++ b/vllm/model_executor/layers/deepseek_v41_engram_io.py
-@@ -52,25 +52,51 @@
+@@ -1,5 +1,6 @@
+ # SPDX-License-Identifier: Apache-2.0
+ # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
++# Modified by 0xCcmndhd (2026-12-25): merged Engram layout (ISTA-DASLab current sidecar) — see hotiq-1214/patches/
+ """One node-level Engram reader and bounded shared IQ4_NL row buffers."""
+ 
+ import atexit
+@@ -52,25 +53,51 @@
      )
  
  

@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+# Modified by 0xCcmndhd (2026-12-25): v41_multi_seq_drafts field (fix 17) — see hotiq-1214/patches/
 
 from abc import ABC, abstractmethod
 from copy import copy

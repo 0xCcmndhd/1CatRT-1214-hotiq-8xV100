@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+# Modified by 0xCcmndhd (2026-12-25): v41k23.load() before gather_hot — see hotiq-1214/patches/
 """FP16 paged latent caches and bounded sparse attention for local TP4."""
 
 import contextlib
