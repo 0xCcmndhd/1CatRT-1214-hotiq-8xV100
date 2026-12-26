@@ -43,7 +43,7 @@ Status as of 2026-12-26. Done items are kept for the record.
 
 - [x] V1 The reconstruction diff is clean and our delta is fully explained: `hotiq-1214/docs/reconstruction.md` (sPLIt 49 → `b0d692425297`; + 0050–0059 → `e082b9540245`; uPLIft partial; kit base `f20d155` not public; 48 differing files = kit rows + the 12 delta files, 0 unexplained).
 - [x] V2 Applying our delta to the reconstructed upstream gives a tree identical to the live engine: `e082b9540245` + uPLIft partial + the kit's 67 published files + the 12 delta files → 0 differing files vs live (2,934 files); 52 build-output files only in live (40 triton_kernels, 2 vllm_flash_attn, `_version.py`, 1 `.orig`, 8 `.sha256` pins). See `reconstruction.md`.
-- [ ] V3 A fresh record build from stock reproduces our records (done once 2026-12-24; rerun if disk allows).
+- [x] V3 A fresh record build from stock reproduces our records: the published `build_records_1214.py`, run from the repo copy against the LibertAIDAI checkpoint, reproduces layer 0 bit-for-bit (4 files, sha256 match against the 2026-12-24 stock records; 2026-12-26). The 40-layer build was done once on 2026-12-24; the full rerun was not repeated.
 - [x] V4 Uploaded files verify by checksum: Hub LFS sha256 matches SHA256SUMS for all 175 repo files (server-side; a full re-download was not done).
 - [x] V5 Secrets scan of the whole tree (`make check`).
 
