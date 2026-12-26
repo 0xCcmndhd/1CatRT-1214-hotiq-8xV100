@@ -13,3 +13,8 @@ A short record of how this build came about. The full attempt ledger is not publ
   current sidecar and its boot test; the live server moved to the publisher's file.
 - **2026-12-25 (late):** the release repository: the `hotiq-1214` overlay, the kit
   directory, the tests and CI, the README and these docs.
+- **2026-12-26:** independent audit fixes (delta copy default, history rewrite to drop
+  host names, issue and vulnerability reporting, licence split, change notices,
+  credits, checksum additions); the clone-and-go build walk (A4) and its findings
+  (path-dependent `.sha256` pins, build deps, kit-lib copy); the upstream histories
+  were rewritten and the pins updated to the new commits (same trees).
