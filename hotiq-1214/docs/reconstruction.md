@@ -69,3 +69,23 @@ Reproduced exactly: `899e9ed331` + sPLIt 49 → `b0d692425297`; + production 005
 `e082b9540245`. Not reproducible: uPLIft (cut against the 2026-11-09 state) and the
 kit base (`f20d155`, not public). The shipped tree is `e082b9540245` + the kit\x27s
 published files + the 12-file delta; the gaps are named here and in `LIMITATIONS.md`.
+
+## Applying the delta (V2)
+
+Starting from the reconstruction, the live engine tree follows in four steps:
+
+1. `e082b9540245` — 1CatRT V1 + sPLIt 49 + production 0050–0059.
+2. uPLIft\x27s 5 patches, to the extent they apply: 9 new files, 3 changed files
+   (`v41_prefix_log.patch` skipped).
+3. The AmPLIfy kit\x27s 67 published files (52 base rows, 15 new sources).
+4. The 12 files of `hotiq-1214/files/`.
+
+Result against the live `vllm/` tree (2,934 files, `__pycache__`, `.pyc` and `.so`
+excluded): **0 files differ, 0 files only in the reconstruction**; 52 files are only
+in the live tree and all are build output — 40 `third_party/triton_kernels` and 2
+`vllm_flash_attn` modules fetched by `setup.py`, `_version.py`, one `.orig` backup,
+and the 8 `.sha256` pins of the compiled libraries (the 9 kit `.so` rows plus
+`v41idx3.so` are built from the kit\x27s `lib/`).
+
+So the live tree is the public reconstruction + the kit\x27s published files + our
+delta, with build output on top. Nothing else differs.
