@@ -59,7 +59,7 @@ Status as of 2026-12-26. Done items are kept for the record.
 - [x] Smaller: `test_config.py` relaxed, profiles bind 127.0.0.1, `run_1214.sh` state dir, build script paths env-overridable.
 - [x] Walk the clone-and-go path: A4 done 2026-12-26 (`/opt/1cat/a4-walk`); V2/V3 remain.
 - [x] A4 findings, fixed in `RUNNING.md`: build deps (patchelf is not in `requirements-venv.txt`) and venv bin on PATH for `setup.py`; `mkdir -p benchmarks/deepseek_v41/v41k/build`; copy the 10 kit libs into both trees at the MANIFEST paths; **the `.sha256` pins are path-dependent** (the build embeds the venv include paths) so a build from another `ENGINE_HOME` raises a digest mismatch at load — rewrite the pins after building.
-- [ ] KV divergence measurement (debug dump hook in `kv_store.py`, S1 vs S2).
+- [x] KV divergence measured 2026-12-27 (dump hook `VLLM_V41_KV_DUMP` in `kv_store.py`, S1 vs S2, 6,030-token prompt, S1b control): control exact; S1 vs S2 cos 0.9999 (L02) / 0.9978 (L08) / 0.9827 (L14) / 0.9819 (L20), relL2 1.1% / 6.1% / 13.4% / 13.5%; L02 differs because the tier plan differs (stage-wide greedy, pinned tally) — see `docs/measurements.md`.
 - [ ] Stock-records repository (option B, 300 GB) for the delta route.
 - [ ] Dead code in `patch_unbound_s2.py` and `rebuild_records_unbound.py`.
 - [ ] Rotate the GitHub PAT and the no-expiry HF token.

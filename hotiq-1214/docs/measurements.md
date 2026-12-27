@@ -92,5 +92,36 @@ the difference vs the 07:58 capture is boot-to-boot nondeterminism.
 
 - Boot time: about 19 minutes (weight load + CUDA graph capture).
 - KV cache: 2,076,870 tokens; `max-model-len` 524,288; `max-num-seqs` 1.
-- Tier plan (S2): stage 0 3,636 hot / 4,044 warm; stage 1 2,386 hot / 5,294 warm.
+- Tier plan (S2): stage 0 3,636 hot / 4,044 warm; stage 1 2,386 hot / 5,294 warm (12-25 boot, stage least free 29.17 GiB). The plan follows the free memory: the 12-27 boot (29.21 GiB) gave 3,655 / 4,025 (stage 0, digest fea89dfbc744) and 2,386 / 5,294 (stage 1).
 - 2-bit route share: S1 16.0% / 26.4%; S2 17.4% / 36.8% (stage 0 / stage 1).
+
+
+## KV divergence (S1 vs S2)
+
+The compressed KV rows (`V41PackedKV.insert_compressed`; the FP16 latent of each KV
+source layer, 512 values) were dumped on S1 and S2 for the same fixed prompt (6,030
+prompt tokens, `max_tokens` 2, temperature 0), plus a second S1 boot as a control
+(S1b). Hook: `VLLM_V41_KV_DUMP=<dir>` saves the valid rows (`(position+1) % ratio ==
+0`) and positions per source layer and TP rank; the four ranks dump identical rows.
+Rows: L02 / L08 / L14 ratio 2 (3,015 rows), L20 ratio 1 (6,030 rows).
+
+| source (ratio) | rows | S1 vs S1b | S1 vs S2 cos mean | cos min | cos p01 | relL2 mean | relL2 max | cos > 0.99 |
+|---|---|---|---|---|---|---|---|---|
+| L02 (2) | 3,015 | exact 100% | 0.999877 | 0.994219 | 0.998468 | 0.0113 | 0.1075 | 100.0% |
+| L08 (2) | 3,015 | exact 100% | 0.997781 | 0.966892 | 0.988334 | 0.0611 | 0.2571 | 98.5% |
+| L14 (2) | 3,015 | exact 100% | 0.982712 | 0.240108 | 0.589406 | 0.1340 | 1.2332 | 77.9% |
+| L20 (1) | 6,030 | exact 100% | 0.981871 | 0.003056 | 0.683734 | 0.1349 | 2.4366 | 76.8% |
+
+- Two S1 boots give bit-identical KV rows at every source layer (100% exact): the KV
+  here has no boot-to-boot noise.
+- S1 vs S2 differs at every layer, including L02, although the overlay edits start at
+  layer 7. The cause is the tier plan: the Unbound tally pins 1,856 experts (layers
+  10-38) and `choose_tiers` promotes WARM to HOT greedily over the whole stage, so
+  the hot/warm split changes for all 20 layers of a stage (S1 stage 0 3,644 hot,
+  stage 1 2,399; S2 3,655 / 2,386; every layer's tier array differs, e.g. layer 2:
+  157 hot on S1 vs 145 on S2). A hot expert is a 4-bit MXFP4 record, a warm one
+  IQ1_M / IQ2_XXS in the GGUF, so layers below the first edit already compute
+  differently.
+- Conclusion: the KV cache of S1 and S2 is not interchangeable; the divergence is the
+  tier-plan change plus the weight edits (cos 0.98-0.9999, relL2 1.1% at L02 to 13.5%
+  at L20).

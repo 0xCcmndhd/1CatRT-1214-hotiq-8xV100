@@ -21,3 +21,7 @@
   have not been tested.
 - **The stock records (279 GiB) are not in the repository**; rebuild them from the
   public LibertAIDAI checkpoint or derive them from the S2 records.
+- **KV differs between S1 and S2.** The compressed KV rows diverge at every source
+  layer (cos 0.98-0.9999; see `measurements.md`): the tier plan changes the
+  hot/warm expert split across the whole stage and the overlay edits layers 7-38.
+  The two builds' KV caches are not interchangeable.
