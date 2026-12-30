@@ -199,6 +199,8 @@ publisher's Engram file and the old file give identical results on a fresh boot.
   (PLI Labs): the upstream kits this build stands on.
 - [nokeepai/DeepSeek-V4.1-Flash-1214-Unbound](https://huggingface.co/nokeepai/DeepSeek-V4.1-Flash-1214-Unbound):
   the Unbound overlay.
+- [DeepSeek-V4.1-Flash-1214-PLI-V8-Unbound](https://huggingface.co/0xCcmndhd/DeepSeek-V4.1-Flash-1214-PLI-V8-Unbound):
+  the Unbound build of PLI Labs' V-8 (mixed MXFP4 + EXL3, 4×524K slots, DSpark 5).
 - [ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF](https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF):
   the GSQ-RCO GGUF and the Engram sidecar.
 - Other Unbound derivatives on the Hub: `L3Digital/DeepSeek-V4.1-Flash-1214-Unbound-Basalt`,
